@@ -229,6 +229,19 @@ class MessageTopEvent(Event):
         return normalized
 
 
+class ScreenShareEvent(Event):
+    """语音频道成员开始或停止屏幕分享。``state`` 为 ``OPEN`` 或 ``CLOSE``。"""
+    area: str = ""
+    channel: str = ""
+    uid: str = ""
+    state: str = ""
+    # 停止分享时服务端下发空字符串
+    dimensions: str = ""
+    framerate: str = ""
+    people_limit: int = Field(default=0, alias="peopleLimit")
+    screen_type: str = Field(default="", alias="screenType")
+
+
 class ArticleStatusEvent(Event):
     """帖子审核结果或状态变化。``title`` 只有审核事件会下发。"""
     area: str = Field(default="", alias="areaId")

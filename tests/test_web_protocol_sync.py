@@ -15,6 +15,7 @@ from oopz_sdk.models.event import (
     ChannelCreateEvent,
     ChannelDeleteEvent,
     MessageTopEvent,
+    ScreenShareEvent,
 )
 from oopz_sdk.services.area import AreaService
 from oopz_sdk.services.channel import Channel
@@ -93,6 +94,20 @@ def test_message_top_events() -> None:
     assert isinstance(top, MessageTopEvent)
     assert (top.event_name, top.type, top.message["text"]) == ("message.top", "TOP", "hi")
     assert (cancel.type, cancel.message_id, cancel.message) == ("CANCEL_TOP", "m1", None)
+
+
+def test_screen_share_events() -> None:
+    body = {"area": "a1", "channel": "c1", "uid": "u1", "peopleLimit": 20, "screenType": "PRO"}
+    opened = _event(33, {**body, "state": "OPEN", "framerate": "60帧", "dimensions": "1080p"})
+    closed = _event(33, {**body, "state": "CLOSE", "framerate": "", "dimensions": ""})
+
+    for event in (opened, closed):
+        assert isinstance(event, ScreenShareEvent)
+        assert event.event_name == "voice.screen_share"
+        assert (event.area, event.channel, event.uid) == ("a1", "c1", "u1")
+        assert (event.people_limit, event.screen_type) == (20, "PRO")
+    assert (opened.state, opened.dimensions, opened.framerate) == ("OPEN", "1080p", "60帧")
+    assert (closed.state, closed.dimensions, closed.framerate) == ("CLOSE", "", "")
 
 
 def test_article_status_events() -> None:

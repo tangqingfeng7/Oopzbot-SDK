@@ -98,6 +98,7 @@ async def on_role_change(ctx, event):
 | `27`            | `user.login_state`     | `UserLoginStateEvent`       | 用户登录/登出状态变化 |
 | `28`            | `area.update`          | `AreaUpdateEvent`           | 域信息变化       |
 | `30`            | `message.top`          | `MessageTopEvent`           | 置顶或取消置顶频道消息 |
+| `33`            | `voice.screen_share`   | `ScreenShareEvent`          | 语音频道内开始或停止屏幕分享 |
 | `52`            | `role.change`          | `RoleChangedEvent`          | 身份组变化       |
 | `56`            | `message.private.edit` | `MessageEvent`              | 私信消息编辑      |
 | `57`            | `message.edit`         | `MessageEvent`              | 频道消息编辑      |

@@ -16,6 +16,7 @@
 
 - 识别新的频道创建事件 `64` 和频道删除事件 `15`，仍分发为 `channel.create`、`channel.delete`；此前它们是未知事件，频道缓存也不会失效。
 - 新增消息置顶事件 `30`，分发为 `message.top`。
+- 新增屏幕分享事件 `33`，分发为 `voice.screen_share`。
 - 新增帖子事件：审核结果 `103`（`article.audit`）、互动通知 `104`（`article.interaction`）、状态变化 `105`（`article.status`）。
 - 撤回表情回应时发送 `WITHDRAWN`，与网页端一致；此前发送的是 `WITHDRAW`。
 - 使用 `Mention`、`MentionAll` 片段发送消息时自动填写 `mentionList`、`isMentionAll`；此前两者为空。

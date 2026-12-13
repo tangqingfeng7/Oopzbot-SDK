@@ -412,13 +412,13 @@ for channel_id, members in result.channel_members.items():
     | --- | --- | --- | --- |
     | `uid` | `str` | `""` | 用户 UID。 |
     | `bot_type` | `str` | `""` | 机器人类型。官方内部保留字段 |
-    | `dimensions` | `str` | `""` |  |
+    | `dimensions` | `str` | `""` | 屏幕分享的分辨率，例如 `1080p`；未分享时为空。 |
     | `enter_time` | `str` | `""` | 进入语音频道时间。 |
-    | `framerate` | `str` | `""` | 帧率信息。 |
+    | `framerate` | `str` | `""` | 屏幕分享的帧率，例如 `60帧`；未分享时为空。 |
     | `is_bot` | `bool` | `False` | 是否为机器人。官方内部保留字段 |
-    | `people_limit` | `int` | `0` |  |
-    | `screen_sharing_state` | `str` | `""` | 屏幕共享状态。 |
-    | `screen_type` | `str` | `""` | 屏幕类型。 |
+    | `people_limit` | `int` | `0` | 屏幕分享的观看人数上限；未分享时为 `0`。 |
+    | `screen_sharing_state` | `str` | `""` | 屏幕分享状态：`OPEN` 正在分享，`CLOSE` 未分享。 |
+    | `screen_type` | `str` | `""` | 屏幕分享的档位，例如 `PRO`；未分享时为空。 |
     | `sort` | `int` | `0` | 排序值。 |
 
 === "缓存说明"

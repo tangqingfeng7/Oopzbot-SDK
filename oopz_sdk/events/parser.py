@@ -26,6 +26,7 @@ from oopz_sdk.config.constants import (
     EVENT_PRIVATE_MESSAGE_EDIT,
     EVENT_PUBLIC_CHANNEL_CREATE,
     EVENT_ROLE_CHANGED,
+    EVENT_SCREEN_SHARE,
     EVENT_SERVER_ID,
     EVENT_USER_ENTER_VOICE_CHANNEL,
     EVENT_USER_LEAVE_VOICE_CHANNEL,
@@ -51,6 +52,7 @@ from oopz_sdk.models.event import (
     MessageDeleteEvent,
     MessageEvent,
     RoleChangedEvent,
+    ScreenShareEvent,
     ServerIdEvent,
     UnknownEvent,
     UserLoginStateEvent,
@@ -114,6 +116,7 @@ class EventParser:
         EVENT_AREA_CHANNEL_DELETE: EventSpec("channel.delete", ChannelDeleteEvent),
         EVENT_USER_ENTER_VOICE_CHANNEL: EventSpec("voice.enter", VoiceChannelPresenceEvent),
         EVENT_USER_LEAVE_VOICE_CHANNEL: EventSpec("voice.leave", VoiceChannelPresenceEvent),
+        EVENT_SCREEN_SHARE: EventSpec("voice.screen_share", ScreenShareEvent),
 
         # 帖子
         EVENT_ARTICLE_AUDIT: EventSpec("article.audit", ArticleStatusEvent),
