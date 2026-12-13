@@ -1,12 +1,17 @@
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Annotated, Any, Mapping
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, BeforeValidator, Field, model_validator
 
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.utils.payload import coerce_bool
 from .base import BaseModel
+
+# 禁言、禁麦到期的毫秒时间戳。接口返回整数，统一成字符串
+MuteUntil = Annotated[
+    str | None, BeforeValidator(lambda value: str(value) if isinstance(value, int) else value)
+]
 
 
 class JoinedAreaInfo(BaseModel):
@@ -75,8 +80,8 @@ class AreaInfo(BaseModel):
     banner: str = ""
     code: str = ""
     desc: str = ""
-    disable_text_to: str | None = Field(default=None, alias="disableTextTo")
-    disable_voice_to: str | None = Field(default=None, alias="disableVoiceTo")
+    disable_text_to: MuteUntil = Field(default=None, alias="disableTextTo")
+    disable_voice_to: MuteUntil = Field(default=None, alias="disableVoiceTo")
     edit_count: int = Field(default=0, alias="editCount")
     home_page_channel_id: str = Field(default="", alias="homePageChannelId")
     default_enter_channel_id: str = Field(default="", alias="defaultEnterChannelId")
@@ -263,8 +268,8 @@ class ChannelGroupInfo(BaseModel):
 
 
 class AreaUserDetail(BaseModel):
-    disable_text_to: str | None = Field(default=None, alias="disableTextTo")
-    disable_voice_to: str | None = Field(default=None, alias="disableVoiceTo")
+    disable_text_to: MuteUntil = Field(default=None, alias="disableTextTo")
+    disable_voice_to: MuteUntil = Field(default=None, alias="disableVoiceTo")
     higher_uid: str = Field(default="", alias="higherUid")
     roles: list[RoleInfo] = Field(default_factory=list, alias="list")
     now: int = 0
