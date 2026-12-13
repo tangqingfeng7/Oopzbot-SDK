@@ -15,7 +15,7 @@ class OfficialRouteConfigTest(unittest.TestCase):
         self.assertEqual(OopzConfig().ws_url, "wss://ws.oopz.cn")
 
     def test_known_gateways_select_matching_websocket(self):
-        for suffix in ("", "1", "2", "-web1"):
+        for suffix in ("", "1", "2", "-web1", "-n"):
             with self.subTest(suffix=suffix):
                 config = OopzConfig(base_url=f" https://gateway{suffix}.oopz.cn/ ")
                 self.assertEqual(config.base_url, f"https://gateway{suffix}.oopz.cn")

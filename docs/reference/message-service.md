@@ -56,8 +56,8 @@ print(result.message_id)
     | `area` | `str` | 是 | - | 域 ID，不能为空 |
     | `channel` | `str` | 是 | - | 频道 ID，不能为空 |
     | `attachments` | `list \| None` | 否 | `None` | 手动附件列表；不能与 Segment 方式混用 |
-    | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表 |
-    | `is_mention_all` | `bool` | 否 | `False` | 是否at全体 |
+    | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表，`Mention` 片段会自动加入 |
+    | `is_mention_all` | `bool` | 否 | `False` | 是否at全体，使用 `MentionAll` 片段时自动为 `True` |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签，例如 `IMPORTANT` |
     | `reference_message_id` | `str \| None` | 否 | `None` | 被回复消息 ID |
     | `animated` | `bool` | 否 | `False` |  |
@@ -134,7 +134,7 @@ print(result.message_id)
     | `target` | `str` | 是 | - | 目标用户 UID，不能为空。 |
     | `channel` | `str \| None` | 否 | `None` | 私信会话 ID；不传时自动调用 `open_private_session()`。 |
     | `attachments` | `list \| None` | 否 | `None` | 手动附件列表；不能与 Segment 方式混用。 |
-    | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表。 |
+    | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表，`Mention` 片段会自动加入。 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体。 |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签。 |
     | `reference_message_id` | `str \| None` | 否 | `None` | 被回复消息 ID。 |
@@ -599,7 +599,7 @@ for item in items:
 
 ---
 
-## `add_channel_reaction(message_id, area, channel, emoji)`
+## `add_channel_reaction(message_id, area, channel, emoji, anchor="")`
 
 给频道消息添加表情回应。
 
@@ -622,6 +622,7 @@ print(result.ok)
     | `area` | `str` | 是 | 域 ID，不能为空。 |
     | `channel` | `str` | 是 | 频道 ID，不能为空。 |
     | `emoji` | `str` | 是 | 表情回应，支持真实 emoji、十进制 Unicode 或十六进制 Unicode。 |
+    | `anchor` | `str` | 否 | 消息作者的 UID。网页端会传，默认为空。 |
 
 === "返回值"
 

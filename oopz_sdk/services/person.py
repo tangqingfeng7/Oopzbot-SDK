@@ -212,7 +212,12 @@ class Person(BaseService):
         data = await self._request_data("PUT", "/client/v1/person/v1/introduction", body={
             "introduction": introduction
         })
-        return models.OperationResult.from_api(data)
+        result = models.OperationResult.from_api(data)
+        if result.ok:
+            self.cache.invalidate_identity()
+            self.cache.invalidate_person_profile(self._config.person_uid)
+            self.cache.invalidate_userinfo(self._config.person_uid)
+        return result
 
     async def get_level_info(self) -> models.UserLevelInfo:
         """获取当前用户等级、积分信息。"""

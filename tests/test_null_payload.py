@@ -109,7 +109,7 @@ class _FakeAreaTransport:
         self._channels_by_area = channels_by_area
 
     async def request_data(self, method, path, *, params=None, body=None):
-        if path.endswith("/userSubscribeArea/v1/list"):
+        if path.endswith("/trs/subscribe/v1/list"):
             return self._areas
         if path.endswith("/detail/v1/channels"):
             return self._channels_by_area[params["area"]]

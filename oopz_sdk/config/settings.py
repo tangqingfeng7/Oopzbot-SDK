@@ -156,7 +156,7 @@ class OopzConfig:
 
     base_url: str = "https://gateway.oopz.cn"
     ws_url: str = ""  # 留空时在构造配置时按 HTTP 网关选择配套线路。
-    app_version: str = "69514"
+    app_version: str = "91628"
     channel: str = "Web"
     platform: str = "windows"
     web: bool = True

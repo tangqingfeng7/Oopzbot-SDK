@@ -4,6 +4,30 @@
 
 - `Person` 支持读取用户的当前动态和展示开关，以及设置或清空当前账号的游戏、听歌动态。设置游戏动态时可指定官方游戏图标 ID。
 
+### 变更
+
+- 按 Oopz 网页端当前协议同步接口：
+  - `get_joined_areas()` 改用 `/trs/subscribe/v1/list`，只返回域；新接口不返回 `banner`、`subscript`，这两个字段固定为默认值。
+  - `Channel.create_channel()` 对所有频道类型发送 `vender`，只有语音频道发送 `maxMember`。
+  - 新增官方线路 `gateway-n.oopz.cn` / `ws-n.oopz.cn` 的自动配对，`app_version` 默认值更新为 `91628`。
+- `AreaInfo`、`AreaMembersPage`、`AreaUserDetail`、`UserInfo`、`Profile`、`Message`、`ChannelSign` 补充服务端新返回的字段。
+
+### 修复
+
+- 识别新的频道创建事件 `64` 和频道删除事件 `15`，仍分发为 `channel.create`、`channel.delete`；此前它们是未知事件，频道缓存也不会失效。
+- 新增消息置顶事件 `30`，分发为 `message.top`。
+- 新增屏幕分享事件 `33`，分发为 `voice.screen_share`。
+- 新增帖子事件：审核结果 `103`（`article.audit`）、互动通知 `104`（`article.interaction`）、状态变化 `105`（`article.status`）。
+- 修复撤回表情回应不生效：现与网页端一致发送 `WITHDRAWN`。此前发送的是 `WITHDRAW`，实测频道消息会返回成功，但表情仍然保留。自行拼接请求的代码也需要改用新值。
+- 使用 `Mention`、`MentionAll` 片段发送消息时自动填写 `mentionList`、`isMentionAll`；此前两者为空。
+- 修复 OneBot v11 私聊和 v12 发送艾特消息时抛出 `TypeError`，v11 群消息补传艾特列表。
+- 修复 OneBot v11、v12 中对方撤回私信的通知与原消息 `message_id` 不一致。
+- 历史消息接口返回的艾特不含用户 ID，现从正文补全，`Message.segments` 可以正确识别。
+- 修复目标成员处于禁言或禁麦状态时，`get_area_user_detail()`、`get_area_info()` 因到期时间为整数而抛出校验错误；`edit_user_role()` 和 OneBot 的成员信息查询也受此影响。
+- 修复 `articles.upload_image()` 上传 PNG 等图片时被服务端以“参数有误”拒绝，现与网页端一致按 `WEBP` 申请上传地址。
+- `update_self_introduction()` 成功后清理当前账号的资料缓存，`get_self_detail()` 不再返回旧的自我介绍。
+- `Message` 补充自定义表情消息的 `sticker_id`、`file_key`、`url`、`animated` 字段，消息事件和历史消息都能读取。
+
 ## 0.17.1
 
 ### 变更

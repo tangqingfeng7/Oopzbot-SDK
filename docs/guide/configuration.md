@@ -101,7 +101,7 @@ asyncio.run(main())
 |---------------|---------------------------|----------------------|
 | `base_url`    | `https://gateway.oopz.cn` | Oopz的HTTP API 地址。    |
 | `ws_url`      | 空，构造时自动配对             | 按 `base_url` 选择官方 WebSocket 网关；显式地址优先。 |
-| `app_version` | `69514`                   | 客户端版本标识。             |
+| `app_version` | `91628`                   | 客户端版本标识。             |
 | `channel`     | `Web`                     | 客户端渠道。               |
 | `platform`    | `windows`                 | 平台标识。                |
 | `web`         | `True`                    | 是否按 Web 客户端行为发送。     |
@@ -148,6 +148,7 @@ SDK 不会在请求失败时自动探测或轮换备用网关。`base_url` 会�
 | `https://gateway1.oopz.cn` | `wss://ws1.oopz.cn` |
 | `https://gateway2.oopz.cn` | `wss://ws2.oopz.cn` |
 | `https://gateway-web1.oopz.cn` | `wss://ws-web1.oopz.cn` |
+| `https://gateway-n.oopz.cn` | `wss://ws-n.oopz.cn` |
 
 自定义 HTTP 网关不会被猜测为新的 WebSocket 域名，未指定 `ws_url` 时使用主线路。
 备用线路的可用性取决于实际网络；切换成功不能证明 HTTP 凭据有效。

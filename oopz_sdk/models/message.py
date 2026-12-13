@@ -10,7 +10,7 @@ from .attachment import Attachment
 from .base import BaseModel
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.utils.payload import coerce_bool
-from .segment import parse_message_segments, Text
+from .segment import MENTION_RE, parse_message_segments, Text
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,40 @@ class MediaInfo(BaseModel):
         return cls.model_validate(data)
 
 
+def _fill_mention_persons(mention_list: list[Any], text: str) -> list[Any]:
+    """历史消息接口返回的艾特 person 为空，按顺序从正文的 (met)uid(met) 中补全。"""
+    def is_missing(item: Any) -> bool:
+        return isinstance(item, Mapping) and not item.get("person")
+
+    if not any(is_missing(item) for item in mention_list):
+        return mention_list
+
+    known = {item.get("person") for item in mention_list if isinstance(item, Mapping)}
+    persons = iter([
+        person
+        for person in dict.fromkeys(match.group(2) for match in MENTION_RE.finditer(text))
+        if person != "All" and person not in known
+    ])
+    return [
+        {**item, "person": next(persons, "")} if is_missing(item) else item
+        for item in mention_list
+    ]
+
+
+def _lift_sticker_attachment(message: dict[str, Any]) -> None:
+    """历史消息接口把自定义表情放在 attachments 里，移到顶层，与消息事件一致。"""
+    attachments = message.get("attachments")
+    if message.get("type") != "STICKER" or not isinstance(attachments, list):
+        return
+    for item in attachments:
+        if isinstance(item, Mapping) and item.get("attachmentType") == "STICKER":
+            message["id"] = message.get("id") or item.get("stickerId")
+            for key in ("fileKey", "url", "animated"):
+                message[key] = message.get(key) or item.get(key)
+            message["attachments"] = [other for other in attachments if other is not item]
+            return
+
+
 class Message(BaseModel):
     target: str = ""
 
@@ -94,6 +128,15 @@ class Message(BaseModel):
     is_mention_all: bool = Field(default=False, alias="isMentionAll")
     sender_is_bot: bool = Field(default=False, alias="senderIsBot")
     sender_bot_type: str = Field(default="", alias="senderBotType")
+    platform: str = ""
+    version_limit: int = Field(default=0, alias="versionLimit")
+    fraud_warning: bool = Field(default=False, alias="fraudWarning")
+
+    # 仅自定义表情消息（type=STICKER）有值，这类消息的 text / content 为空
+    sticker_id: str = Field(default="", alias="id")
+    file_key: str = Field(default="", alias="fileKey")
+    url: str = ""
+    animated: bool = False
 
     style_tags: list[Any] = Field(default_factory=list, alias="styleTags")
 
@@ -109,6 +152,7 @@ class Message(BaseModel):
             raise OopzApiError("invalid message payload: expected dict", payload=data)
 
         normalized = dict(data)
+        _lift_sticker_attachment(normalized)
 
         # 基础字符串字段
         for key in (
@@ -127,11 +171,15 @@ class Message(BaseModel):
                 "displayName",
                 "referenceMessageId",
                 "senderBotType",
+                "platform",
+                "id",
+                "fileKey",
+                "url",
         ):
             normalized[key] = str(normalized.get(key) or "")
 
         # 基础整数
-        for key in ("editTime", "areaCount", "duration"):
+        for key in ("editTime", "areaCount", "duration", "versionLimit"):
             try:
                 normalized[key] = int(normalized.get(key) or 0)
             except (TypeError, ValueError):
@@ -139,6 +187,8 @@ class Message(BaseModel):
 
         normalized["isMentionAll"] = coerce_bool(normalized.get("isMentionAll"), default=False)
         normalized["senderIsBot"] = coerce_bool(normalized.get("senderIsBot"), default=False)
+        normalized["animated"] = coerce_bool(normalized.get("animated"), default=False)
+        normalized["fraudWarning"] = coerce_bool(normalized.get("fraudWarning"), default=False)
 
         # attachments
         attachments_raw = normalized.get("attachments", [])
@@ -165,7 +215,10 @@ class Message(BaseModel):
         if not isinstance(mention_list, list):
             normalized["mentionList"] = []
         else:
-            normalized["mentionList"] = mention_list
+            normalized["mentionList"] = _fill_mention_persons(
+                mention_list,
+                str(normalized.get("text") or normalized.get("content") or ""),
+            )
 
         # styleTags
         style_tags = normalized.get("styleTags", [])
@@ -224,7 +277,7 @@ class MentionInfo(BaseModel):
         normalized["botType"] = str(normalized.get("botType") or "")
 
         try:
-            normalized["offset"] = int(normalized.get("offset") or 0)
+            normalized["offset"] = int(normalized.get("offset", -1))
         except (TypeError, ValueError):
             normalized["offset"] = -1
 
