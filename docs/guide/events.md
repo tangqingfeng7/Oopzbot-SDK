@@ -102,6 +102,9 @@ async def on_role_change(ctx, event):
 | `56`            | `message.private.edit` | `MessageEvent`              | 私信消息编辑      |
 | `57`            | `message.edit`         | `MessageEvent`              | 频道消息编辑      |
 | `64`            | `channel.create`       | `ChannelCreateEvent`        | 创建频道        |
+| `103`           | `article.audit`        | `ArticleStatusEvent`        | 自己的帖子审核结果 |
+| `104`           | `article.interaction`  | `ArticleInteractionEvent`   | 帖子或评论收到点赞、评论、回复或艾特 |
+| `105`           | `article.status`       | `ArticleStatusEvent`        | 帖子状态变化 |
 | `253`           | `auth`                 | `AuthEvent`                 | 鉴权响应        |
 | `254`           | `heartbeat`            | `HeartbeatEvent`            | 心跳事件        |
 | 其他              | `event_{code}`         | `UnknownEvent`              | 未建模事件兜底     |

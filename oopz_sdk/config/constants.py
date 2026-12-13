@@ -58,6 +58,10 @@ EVENT_ROLE_CHANGED = 52 # 身份组信息发生改变
 EVENT_PRIVATE_MESSAGE_EDIT = 56 # 私聊消息编辑事件
 EVENT_MESSAGE_EDIT = 57 # 群聊消息编辑事件
 
+EVENT_ARTICLE_AUDIT = 103 # 帖子审核结果
+EVENT_ARTICLE_INTERACTION = 104 # 帖子或评论收到点赞、评论、回复或艾特
+EVENT_ARTICLE_STATUS = 105 # 帖子状态发生改变
+
 EVENT_SUBSCRIBE_AREA_EVENTS = 249 # 加入域, 接收来自域的事件推送
 EVENT_AUTH = 253
 EVENT_AUTH_RESULT = 21 # 鉴权校验结果，body.checkRes=false 表示凭据被服务端拒绝（与 EVENT_AUTH 配套）
