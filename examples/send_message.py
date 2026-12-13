@@ -6,7 +6,7 @@ from oopz_sdk.models import Message
 
 config = OopzConfig()
 
-config.login(phone="18306357121", password="Dd114133627")
+config.login(phone="phone number", password="password")
 
 bot = OopzBot(config)
 

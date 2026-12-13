@@ -27,11 +27,19 @@ pip install -e ".[dev]"
 pytest
 ```
 
-## 可选：语音推流依赖
+默认安装已包含账号密码登录和语音功能，不需要浏览器，也不需要单独安装 ffmpeg。
 
-`Voice Service` 当前使用 Playwright 浏览器后端。首次使用语音功能前需要安装 Chromium：
+语音通过 UDP 发送，服务器的防火墙需要允许出站 UDP。
+
+## 可选：浏览器功能
+
+只有以下两种情况才需要安装 Playwright 和 Chromium：
+
+- 账号登录遇到验证码或风控，需要[用浏览器登录](../recipes/password-login.md#浏览器登录可选)
+- 网络不允许出站 UDP，需要改用浏览器语音后端：`OopzConfig(..., voice_backend="browser")`
 
 ```bash
+pip install "oopz-sdk[browser]"
 python -m playwright install chromium
 ```
 
@@ -41,11 +49,7 @@ Linux 服务器可能还需要安装浏览器系统依赖：
 python -m playwright install-deps chromium
 ```
 
-无图形界面服务器建议保持默认无头模式：
-
-```python
-OopzConfig(..., voice_browser_headless=True)
-```
+浏览器语音后端默认无头运行，没有图形界面的服务器请保持 `voice_browser_headless=True`。
 
 ## 验证安装
 
