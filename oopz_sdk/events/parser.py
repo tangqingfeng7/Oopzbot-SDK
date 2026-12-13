@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from oopz_sdk.config.constants import (
+    EVENT_AREA_CHANNEL_CREATE,
+    EVENT_AREA_CHANNEL_DELETE,
     EVENT_AREA_UPDATE,
     EVENT_AUTH,
     EVENT_CHANNEL_DELETE,
@@ -29,6 +31,7 @@ from oopz_sdk.config.constants import (
     EVENT_FRIEND_REQUEST,
     EVENT_FRIEND_DELETE,
     EVENT_MESSAGE_REACTION,
+    EVENT_MESSAGE_TOP,
 )
 from oopz_sdk.exceptions.parse import OopzParseError
 from oopz_sdk.models.event import (
@@ -50,7 +53,8 @@ from oopz_sdk.models.event import (
     VoiceChannelPresenceEvent,
     FriendRequestEvent,
     FriendDeleteEvent,
-    MessageReactionEvent
+    MessageReactionEvent,
+    MessageTopEvent,
 )
 from oopz_sdk.models.message import Message
 
@@ -92,6 +96,7 @@ class EventParser:
         EVENT_MESSAGE_DELETE: EventSpec("recall", MessageDeleteEvent),
         EVENT_PRIVATE_MESSAGE_DELETE: EventSpec("recall.private", MessageDeleteEvent),
         EVENT_MESSAGE_REACTION: EventSpec("message.reaction", MessageReactionEvent),
+        EVENT_MESSAGE_TOP: EventSpec("message.top", MessageTopEvent),
         # 管理
         EVENT_CHANNEL_VOICE_BAN: EventSpec("moderation.voice_ban", AreaDisableEvent),
         EVENT_CHANNEL_MESSAGE_BAN: EventSpec("moderation.text_ban", AreaDisableEvent),
@@ -99,7 +104,9 @@ class EventParser:
         # 频道 / 语音
         EVENT_CHANNEL_UPDATE: EventSpec("channel.update", ChannelUpdateEvent),
         EVENT_PUBLIC_CHANNEL_CREATE: EventSpec("channel.create", ChannelCreateEvent),
+        EVENT_AREA_CHANNEL_CREATE: EventSpec("channel.create", ChannelCreateEvent),
         EVENT_CHANNEL_DELETE: EventSpec("channel.delete", ChannelDeleteEvent),
+        EVENT_AREA_CHANNEL_DELETE: EventSpec("channel.delete", ChannelDeleteEvent),
         EVENT_USER_ENTER_VOICE_CHANNEL: EventSpec("voice.enter", VoiceChannelPresenceEvent),
         EVENT_USER_LEAVE_VOICE_CHANNEL: EventSpec("voice.leave", VoiceChannelPresenceEvent),
 

@@ -15,7 +15,13 @@ class JoinedAreaInfo(BaseModel):
     name: str = ""
     avatar: str = ""
     banner: str = ""
-    level: int = 0
+    # 当前接口返回 `areaLevel`，旧接口返回 `level`
+    level: int = Field(
+        default=0,
+        validation_alias=AliasChoices("areaLevel", "level"),
+        serialization_alias="level",
+    )
+    item_type: str = Field(default="AREA", alias="itemType")
     owner: str = ""
     group_id: str = Field(default="", alias="groupID")
     group_name: str = Field(default="", alias="groupName")
@@ -73,6 +79,18 @@ class AreaInfo(BaseModel):
     disable_voice_to: str | None = Field(default=None, alias="disableVoiceTo")
     edit_count: int = Field(default=0, alias="editCount")
     home_page_channel_id: str = Field(default="", alias="homePageChannelId")
+    default_enter_channel_id: str = Field(default="", alias="defaultEnterChannelId")
+    area_level: int = Field(default=0, alias="areaLevel")
+    display: bool = False
+    is_code_searchable: bool = Field(default=False, alias="isCodeSearchable")
+    publish_team_enabled: bool = Field(default=False, alias="publishTeamEnabled")
+    role_group_limit: int = Field(default=0, alias="roleGroupLimit")
+    tag_dynamic: str = Field(default="", alias="tagDynamic")
+    tag_game_id: int = Field(default=0, alias="tagGameId")
+    tag_game_name: str = Field(default="", alias="tagGameName")
+    tag_static: str = Field(default="", alias="tagStatic")
+    team_guide_popup: bool = Field(default=False, alias="teamGuidePopup")
+    playmate_area_info: Any = Field(default=None, alias="playmateAreaInfo")
     area_id: str = Field(default="", alias="id")
     is_public: bool = Field(default=False, alias="isPublic")
     name: str = ""
@@ -119,6 +137,7 @@ class AreaMembersPage(BaseModel):
     members: list[AreaMemberInfo] = Field(default_factory=list)
     role_count: list[AreaRoleCountInfo] = Field(default_factory=list, alias="roleCount")
     total_count: int = Field(default=0, alias="totalCount")
+    sync_mode: str = Field(default="", alias="syncMode")
     from_cache: bool = False
     payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -249,6 +268,7 @@ class AreaUserDetail(BaseModel):
     higher_uid: str = Field(default="", alias="higherUid")
     roles: list[RoleInfo] = Field(default_factory=list, alias="list")
     now: int = 0
+    score: int = 0
 
     @model_validator(mode="before")
     @classmethod

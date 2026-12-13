@@ -4,6 +4,19 @@
 
 - `Person` 支持读取用户的当前动态和展示开关，以及设置或清空当前账号的游戏、听歌动态。设置游戏动态时可指定官方游戏图标 ID。
 
+### 变更
+
+- 按 Oopz 网页端当前协议同步接口：
+  - `get_joined_areas()` 改用 `/trs/subscribe/v1/list`，只返回域；新接口不返回 `banner`、`subscript`，这两个字段固定为默认值。
+  - `Channel.create_channel()` 对所有频道类型发送 `vender`，只有语音频道发送 `maxMember`。
+  - 新增官方线路 `gateway-n.oopz.cn` / `ws-n.oopz.cn` 的自动配对，`app_version` 默认值更新为 `91628`。
+- `AreaInfo`、`AreaMembersPage`、`AreaUserDetail`、`UserInfo`、`Profile`、`Message`、`ChannelSign` 补充服务端新返回的字段。
+
+### 修复
+
+- 识别新的频道创建事件 `64` 和频道删除事件 `15`，仍分发为 `channel.create`、`channel.delete`；此前它们是未知事件，频道缓存也不会失效。
+- 新增消息置顶事件 `30`，分发为 `message.top`。
+
 ## 0.17.1
 
 ### 变更
