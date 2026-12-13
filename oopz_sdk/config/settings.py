@@ -166,7 +166,8 @@ class OopzConfig:
     agora_app_id: str = "358eebceadb94c2a9fd91ecd7b341602"
     agora_init_timeout: int = 1800
 
-    voice_backend: str = "browser"
+    # native：纯 Python 接入 Agora，无需浏览器；browser：用 Playwright 驱动 Agora Web SDK。
+    voice_backend: str = "native"
     voice_browser_headless: bool = True
     voice_browser_executable_path: str = ""
     voice_agora_sdk_url: str = "https://download.agora.io/sdk/release/AgoraRTC_N.js"

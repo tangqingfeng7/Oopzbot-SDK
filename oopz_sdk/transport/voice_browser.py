@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from oopz_sdk.config.settings import OopzConfig
+from oopz_sdk.config.settings import OopzConfig, ProxyConfig
 from oopz_sdk.exceptions import OopzConnectionError
 from oopz_sdk.transport.proxy import build_aiohttp_proxy
 
@@ -29,6 +29,40 @@ _DEFAULT_BROWSER_ARGS = [
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
 ]
+
+
+def normalize_agora_app_id(app_id: str | int | None) -> str:
+    value = "" if app_id is None else str(app_id).strip()
+    if not value or value == "0":
+        return DEFAULT_AGORA_APP_ID
+    return value
+
+
+async def download_audio(url: str, proxy_config: ProxyConfig) -> tuple[bytes, str]:
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=60)
+    proxy = build_aiohttp_proxy(url, proxy_config)
+
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, proxy=proxy) as resp:
+                if resp.status >= 400:
+                    raise OopzConnectionError(
+                        f"audio download failed: HTTP {resp.status}"
+                    )
+
+                data = await resp.read()
+                mime_type = (
+                        resp.headers.get("Content-Type", "audio/mpeg")
+                        .split(";")[0]
+                        .strip()
+                        or "audio/mpeg"
+                )
+                return data, mime_type
+
+    except asyncio.TimeoutError as exc:
+        raise OopzConnectionError("audio download timeout") from exc
+    except aiohttp.ClientError as exc:
+        raise OopzConnectionError(f"audio download failed: {exc}") from exc
 
 
 class BrowserVoiceTransport:
@@ -148,7 +182,7 @@ class BrowserVoiceTransport:
         except ModuleNotFoundError as exc:
             self._init_error = (
                 "playwright is required for voice browser backend. "
-                "Install with: pip install playwright && playwright install chromium"
+                'Install with: pip install "oopz-sdk[browser]" && python -m playwright install chromium'
             )
             self._init_done.set()
             raise exc
@@ -221,13 +255,6 @@ class BrowserVoiceTransport:
         fut = asyncio.run_coroutine_threadsafe(_invoke(), self._thread_loop)
         return await asyncio.wrap_future(fut)
 
-    @staticmethod
-    def _normalize_app_id(app_id: str | int | None) -> str:
-        value = "" if app_id is None else str(app_id).strip()
-        if not value or value == "0":
-            return DEFAULT_AGORA_APP_ID
-        return value
-
     async def join(
             self,
             *,
@@ -254,7 +281,7 @@ class BrowserVoiceTransport:
         if not uid:
             raise ValueError("agora uid (oopz pid) is required for voice join")
         rtc_uid = int(uid)
-        real_app_id = self._normalize_app_id(app_id)
+        real_app_id = normalize_agora_app_id(app_id)
 
         result = await self._run_on_browser(
             "agoraJoin",
@@ -348,7 +375,7 @@ class BrowserVoiceTransport:
         except Exception:
             logger.debug("stop audio before fallback failed", exc_info=True)
 
-        data, mime_type = await self._download_audio(url)
+        data, mime_type = await download_audio(url, self.config.proxy)
         return await self.play_bytes(data, mime_type=mime_type)
 
     async def play_file(
@@ -513,32 +540,6 @@ class BrowserVoiceTransport:
             return float(result or 0)
         except (TypeError, ValueError):
             return 0.0
-
-    async def _download_audio(self, url: str) -> tuple[bytes, str]:
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=60)
-        proxy = build_aiohttp_proxy(url, self.config.proxy)
-
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, proxy=proxy) as resp:
-                    if resp.status >= 400:
-                        raise OopzConnectionError(
-                            f"audio download failed: HTTP {resp.status}"
-                        )
-
-                    data = await resp.read()
-                    mime_type = (
-                            resp.headers.get("Content-Type", "audio/mpeg")
-                            .split(";")[0]
-                            .strip()
-                            or "audio/mpeg"
-                    )
-                    return data, mime_type
-
-        except asyncio.TimeoutError as exc:
-            raise OopzConnectionError("audio download timeout") from exc
-        except aiohttp.ClientError as exc:
-            raise OopzConnectionError(f"audio download failed: {exc}") from exc
 
     @staticmethod
     def _guess_mime_from_path(file_path: str) -> str:
