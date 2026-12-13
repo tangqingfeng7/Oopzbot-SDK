@@ -129,6 +129,21 @@ def test_custom_sticker_message_keeps_image() -> None:
     )
 
 
+def test_history_sticker_is_read_from_attachment(caplog) -> None:
+    message = Message.from_api({
+        "type": "STICKER", "messageId": "m", "text": "", "attachments": [{
+            "attachmentType": "STICKER", "fileKey": "/im/x.webp", "fileSize": 0, "hash": "",
+            "url": "https://example.test/x.webp", "width": 0, "height": 0, "displayName": "",
+            "animated": True, "stickerId": "s1", "previewFileKey": "",
+        }],
+    })
+    assert (message.sticker_id, message.file_key, message.url, message.animated) == (
+        "s1", "/im/x.webp", "https://example.test/x.webp", True,
+    )
+    assert message.attachments == []
+    assert not caplog.records
+
+
 def test_recall_event_person_is_message_author() -> None:
     body = {"area": "a", "channel": "c", "messageId": "m", "person": "author",
             "isMentionAll": False, "mentionList": None}
