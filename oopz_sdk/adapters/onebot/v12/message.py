@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from oopz_sdk.models.message import MentionInfo
 from oopz_sdk.models.segment import Image, Mention, MentionAll, Segment, Text
 
 from .types import SendParts
@@ -110,7 +111,7 @@ def from_onebot_message(message: str | list[Mapping[str, Any]]) -> SendParts:
         )
 
     parts: list[Any] = []
-    mention_list: list[dict[str, Any]] = []
+    mention_list: list[MentionInfo] = []
     is_mention_all = False
     reference_message_id: str | None = None
 
@@ -130,7 +131,7 @@ def from_onebot_message(message: str | list[Mapping[str, Any]]) -> SendParts:
             user_id = str(data.get("user_id") or data.get("qq") or data.get("id") or "")
             if user_id:
                 parts.append(f" (met){user_id}(met) ")
-                mention_list.append({"person": user_id, "offset": -1})
+                mention_list.append(MentionInfo(person=user_id))
             continue
 
         if seg_type in {"mention_all", "at_all"}:

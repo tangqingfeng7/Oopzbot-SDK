@@ -133,9 +133,13 @@ def _delete_event(event: MessageDeleteEvent, *, self_id: str | int, ids: IdStore
     )
 
     if is_private:
+        # 私信撤回事件不带 target。对方撤回时接收者是当前账号，
+        # 需要与消息事件使用同样的参数，两边的 message_id 才会一致。
+        target = event.person if event.person == str(self_id) else str(self_id)
         message_ob_id = ids.createId(
             make_message_source(
-                target=event.person,
+                channel=event.channel,
+                target=target,
                 message_id=event.message_id,
             )
         ).number
