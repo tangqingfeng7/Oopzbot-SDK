@@ -746,6 +746,35 @@ def test_cli_env_lines_preserve_multiline_private_key() -> None:
     assert "export OOPZ_PRIVATE_KEY='-----BEGIN PRIVATE KEY-----\nkey-line\n-----END PRIVATE KEY-----'" in bash
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ([], ("api", 20)),
+        (["--timeout", "5"], ("api", 5)),
+        (["--browser"], ("browser", 90)),
+        (["--headful"], ("browser", 90)),
+        (["--proxy", "http://127.0.0.1:7890"], ("browser", 90)),
+    ],
+)
+def test_cli_uses_api_login_unless_browser_requested(monkeypatch, capsys, extra, expected) -> None:
+    calls = []
+
+    def fake(kind):
+        def login(phone, password, *, timeout, **kwargs):
+            calls.append((kind, timeout))
+            return OopzLoginCredentials(
+                device_id="device-1", person_uid="person-1", jwt_token="token", private_key_pem="key"
+            )
+
+        return login
+
+    monkeypatch.setattr(password_login_module, "login_with_password_sync", fake("api"))
+    monkeypatch.setattr(password_login_module, "login_with_playwright_password_sync", fake("browser"))
+
+    assert password_login_module.main(["--phone", "1", "--password", "p", *extra]) == 0
+    assert calls == [expected]
+
+
 # ---------------------------------------------------------------------------
 # 安全相关
 # ---------------------------------------------------------------------------
