@@ -227,6 +227,30 @@ async def on_interaction(ctx, event):
     }
     ```
 
+## `ScreenShareEvent`
+
+用于：`voice.screen_share`（33，语音频道成员开始或停止屏幕分享）。需要先[订阅域事件](../guide/configuration.md#接受来自域的事件推送)。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `area` | `str` | 域 ID。 |
+| `channel` | `str` | 语音频道 ID。 |
+| `uid` | `str` | 分享者 UID。 |
+| `state` | `str` | `OPEN` 开始分享，`CLOSE` 停止分享。 |
+| `dimensions` | `str` | 分辨率，例如 `1080p`。停止分享时为空。 |
+| `framerate` | `str` | 帧率，例如 `60帧`。停止分享时为空。 |
+| `people_limit` | `int` | 观看人数上限。 |
+| `screen_type` | `str` | 分享者的档位，例如 `PRO`。 |
+
+```python
+@bot.on("voice.screen_share")
+async def on_screen_share(ctx, event):
+    if event.state == "OPEN":
+        print(event.uid, "开始分享", event.dimensions, event.framerate)
+```
+
+事件只在状态变化时下发。要查询当前谁在分享，用 `get_voice_channel_members()` 返回的 `screen_sharing_state`。
+
 ## `UserUpdateEvent`
 
 用于：`user.update`（26，用户资料变化）。
