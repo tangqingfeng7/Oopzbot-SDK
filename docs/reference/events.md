@@ -156,6 +156,52 @@
 | `type` | `str` | `TOP` 置顶，`CANCEL_TOP` 取消置顶。 |
 | `message` | `dict \| None` | 置顶时是原始消息内容，取消置顶时为 `None`。 |
 
+## `ArticleStatusEvent`
+
+用于：`article.audit`（103，帖子审核结果）、`article.status`（105，帖子状态变化）。自己发布或编辑帖子后两个事件都会收到，先后顺序不固定；其他成员发帖时只收到 `article.status`。删除帖子时未观察到事件。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `area` | `str` | 域 ID，对应 `areaId`。 |
+| `channel` | `str` | 帖子频道 ID，对应 `channelId`。 |
+| `article_id` | `str` | 帖子 ID。 |
+| `title` | `str` | 帖子标题，仅 `article.audit` 下发。 |
+| `state` | `str` | 帖子状态，审核通过为 `PUBLISHED`。 |
+
+## `ArticleInteractionEvent`
+
+用于：`article.interaction`（104，其他用户对帖子或评论的互动）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `interaction_id` | `str` | 互动记录 ID。 |
+| `actor_uid` | `str` | 操作者 UID。 |
+| `action` | `int` | 互动类型，见下表。 |
+| `area` | `str` | 域 ID，对应 `areaId`。 |
+| `channel` | `str` | 帖子频道 ID，对应 `channelId`。 |
+| `article_id` | `str` | 帖子 ID。 |
+| `article_title` | `str` | 帖子标题。 |
+| `article_cover` | `str` | 帖子封面的资源路径。 |
+| `comment_id` | `str` | 评论 ID，点赞帖子和在帖子中艾特时为空。点赞评论时是被点赞的评论。 |
+| `comment_content` | `str` | 评论正文，点赞帖子和在帖子中艾特时为空。 |
+| `created_at` | `str` | 互动时间，毫秒时间戳。 |
+
+| `action` | 含义 |
+|---|---|
+| `1` | 点赞帖子 |
+| `2` | 点赞评论 |
+| `3` | 评论帖子 |
+| `4` | 回复评论 |
+| `5` | 在帖子中艾特 |
+| `6` | 在评论中艾特；评论里艾特了当前账号时只下发 `6`，不再下发 `3` |
+
+```python
+@bot.on("article.interaction")
+async def on_interaction(ctx, event):
+    if event.action in (3, 4):
+        print(event.actor_uid, event.comment_content)
+```
+
 ## `VoiceChannelPresenceEvent`
 
 用于：`voice.enter`（20，进入语音频道）、`voice.leave`（19，离开语音频道）。

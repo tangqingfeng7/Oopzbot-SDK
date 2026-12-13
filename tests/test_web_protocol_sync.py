@@ -9,7 +9,13 @@ import pytest
 
 from oopz_sdk import models
 from oopz_sdk.events.parser import EventParser
-from oopz_sdk.models.event import ChannelCreateEvent, ChannelDeleteEvent, MessageTopEvent
+from oopz_sdk.models.event import (
+    ArticleInteractionEvent,
+    ArticleStatusEvent,
+    ChannelCreateEvent,
+    ChannelDeleteEvent,
+    MessageTopEvent,
+)
 from oopz_sdk.services.area import AreaService
 from oopz_sdk.services.channel import Channel
 
@@ -87,6 +93,37 @@ def test_message_top_events() -> None:
     assert isinstance(top, MessageTopEvent)
     assert (top.event_name, top.type, top.message["text"]) == ("message.top", "TOP", "hi")
     assert (cancel.type, cancel.message_id, cancel.message) == ("CANCEL_TOP", "m1", None)
+
+
+def test_article_status_events() -> None:
+    body = {"areaId": "a1", "channelId": "c1", "articleId": "p1", "state": "PUBLISHED"}
+    audit = _event(103, {**body, "title": "标题"})
+    status = _event(105, body)
+
+    assert isinstance(audit, ArticleStatusEvent) and isinstance(status, ArticleStatusEvent)
+    assert (audit.event_name, audit.title) == ("article.audit", "标题")
+    assert (status.event_name, status.title) == ("article.status", "")
+    for event in (audit, status):
+        assert (event.area, event.channel, event.article_id, event.state) == ("a1", "c1", "p1", "PUBLISHED")
+
+
+def test_article_interaction_event() -> None:
+    event = _event(104, {
+        "interactionId": "6081", "actorUid": "u2", "action": 3, "areaId": "a1", "channelId": "c1",
+        "articleId": "p1", "articleTitle": "标题", "articleCover": "/cover.webp",
+        "commentId": "m1", "commentContent": "hello", "createdAt": "1797152033507",
+    })
+
+    assert isinstance(event, ArticleInteractionEvent)
+    assert event.event_name == "article.interaction"
+    assert (event.actor_uid, event.action, event.area, event.channel) == ("u2", 3, "a1", "c1")
+    assert (event.interaction_id, event.article_id, event.article_title, event.article_cover) == (
+        "6081", "p1", "标题", "/cover.webp",
+    )
+    assert (event.comment_id, event.comment_content, event.created_at) == ("m1", "hello", "1797152033507")
+
+    numeric = _event(104, {"interactionId": 6081, "action": 1, "createdAt": 1797152033507})
+    assert (numeric.interaction_id, numeric.created_at) == ("6081", "1797152033507")
 
 
 def test_new_response_fields() -> None:

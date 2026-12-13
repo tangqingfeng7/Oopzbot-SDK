@@ -9,6 +9,9 @@ from oopz_sdk.config.constants import (
     EVENT_AREA_CHANNEL_CREATE,
     EVENT_AREA_CHANNEL_DELETE,
     EVENT_AREA_UPDATE,
+    EVENT_ARTICLE_AUDIT,
+    EVENT_ARTICLE_INTERACTION,
+    EVENT_ARTICLE_STATUS,
     EVENT_AUTH,
     EVENT_CHANNEL_DELETE,
     EVENT_CHANNEL_MESSAGE_BAN,
@@ -37,6 +40,8 @@ from oopz_sdk.exceptions.parse import OopzParseError
 from oopz_sdk.models.event import (
     AreaDisableEvent,
     AreaUpdateEvent,
+    ArticleInteractionEvent,
+    ArticleStatusEvent,
     AuthEvent,
     ChannelCreateEvent,
     ChannelDeleteEvent,
@@ -109,6 +114,11 @@ class EventParser:
         EVENT_AREA_CHANNEL_DELETE: EventSpec("channel.delete", ChannelDeleteEvent),
         EVENT_USER_ENTER_VOICE_CHANNEL: EventSpec("voice.enter", VoiceChannelPresenceEvent),
         EVENT_USER_LEAVE_VOICE_CHANNEL: EventSpec("voice.leave", VoiceChannelPresenceEvent),
+
+        # 帖子
+        EVENT_ARTICLE_AUDIT: EventSpec("article.audit", ArticleStatusEvent),
+        EVENT_ARTICLE_INTERACTION: EventSpec("article.interaction", ArticleInteractionEvent),
+        EVENT_ARTICLE_STATUS: EventSpec("article.status", ArticleStatusEvent),
 
         # 用户 / 域 / 身份组
         EVENT_USER_UPDATE: EventSpec("user.update", UserUpdateEvent),
