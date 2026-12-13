@@ -214,6 +214,7 @@ class ChannelSign(BaseModel):
     supplier: str = ""
     supplier_sign: str = Field(default="", alias="supplierSign")
     user_sign: str = Field(default="", alias="userSign")
+    team_enabled: bool = Field(default=False, alias="teamEnabled")
 
     voice_delay: str = Field(default="LOW", alias="voiceDelay")
     voice_quality: str = Field(default="64k", alias="voiceQuality")

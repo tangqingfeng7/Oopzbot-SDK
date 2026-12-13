@@ -8,6 +8,7 @@ OFFICIAL_WS_ROUTES = {
     "https://gateway1.oopz.cn": "wss://ws1.oopz.cn",
     "https://gateway2.oopz.cn": "wss://ws2.oopz.cn",
     "https://gateway-web1.oopz.cn": "wss://ws-web1.oopz.cn",
+    "https://gateway-n.oopz.cn": "wss://ws-n.oopz.cn",
 }
 
 

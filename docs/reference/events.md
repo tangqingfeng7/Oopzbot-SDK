@@ -100,7 +100,7 @@
 
 ## `ChannelCreateEvent`
 
-用于：`channel.create`（25，公开频道创建）。
+用于：`channel.create`（64；旧版事件为 25）。
 
 | 字段                       | 类型           | 说明                              |
 |--------------------------|--------------|---------------------------------|
@@ -133,13 +133,28 @@
 
 ## `ChannelDeleteEvent`
 
-用于：`channel.delete`（13，频道删除）。
+用于：`channel.delete`（15；旧版事件为 13）。
 
 | 字段        | 类型    | 说明           |
 |-----------|-------|--------------|
 | `area`    | `str` | 域 ID。        |
 | `channel` | `str` | 被删除频道 ID。    |
-| `ack_id`  | `str` | ACK ID。      |
+| `ack_id`  | `str` | ACK ID，仅旧版事件 13 下发。 |
+| `type`    | `str` | 服务端下发的类型，目前观察到的是空字符串。 |
+| `is_no_people` | `bool` | 对应 `isNoPeople`，含义尚未确认。 |
+
+## `MessageTopEvent`
+
+用于：`message.top`（30，置顶或取消置顶频道消息）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `area` | `str` | 域 ID。 |
+| `area_page` | `str` | 对应 `areaPage`。 |
+| `channel` | `str` | 频道 ID。 |
+| `message_id` | `str` | 消息 ID。 |
+| `type` | `str` | `TOP` 置顶，`CANCEL_TOP` 取消置顶。 |
+| `message` | `dict \| None` | 置顶时是原始消息内容，取消置顶时为 `None`。 |
 
 ## `VoiceChannelPresenceEvent`
 

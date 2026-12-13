@@ -208,6 +208,27 @@ class MessageReactionEvent(Event):
         normalized["type"] = normalized.get("type", "")
         return normalized
 
+class MessageTopEvent(Event):
+    """频道消息置顶状态变化。``type`` 为 ``TOP`` 或 ``CANCEL_TOP``。"""
+    area: str = ""
+    area_page: str = Field(default="", alias="areaPage")
+    channel: str = ""
+    message_id: str = Field(default="", alias="messageId")
+    type: str = ""
+    # 置顶时是完整的消息内容，取消置顶时服务端下发 null
+    message: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_and_normalize(cls, data: Any) -> Any:
+        normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
+        for key in ("area", "areaPage", "channel", "messageId", "type"):
+            normalized[key] = str(normalized.get(key) or "")
+        message = normalized.get("message")
+        normalized["message"] = dict(message) if isinstance(message, dict) else None
+        return normalized
+
+
 class AreaDisableEvent(Event):
     ack_id: str = Field(default="", alias="ackId")
     type: str = ""
@@ -420,13 +441,15 @@ class ChannelCreateEvent(Event):
 
 
 class ChannelDeleteEvent(Event):
-    """频道删除事件（EVENT_CHANNEL_DELETE = 13）。
+    """频道删除事件（EVENT_AREA_CHANNEL_DELETE = 15，旧版为 EVENT_CHANNEL_DELETE = 13）。
 
     body 里常见字段：`area`、`channel`；其它字段按实际协议逐步加。
     """
     area: str = ""
     channel: str = ""
     ack_id: str = Field(default="", alias="ackId")
+    type: str = ""
+    is_no_people: bool = Field(default=False, alias="isNoPeople")
 
     @model_validator(mode="before")
     @classmethod
@@ -435,6 +458,8 @@ class ChannelDeleteEvent(Event):
         normalized["area"] = str(normalized.get("area") or "")
         normalized["channel"] = str(normalized.get("channel") or "")
         normalized["ackId"] = str(normalized.get("ackId") or "")
+        normalized["type"] = str(normalized.get("type") or "")
+        normalized["isNoPeople"] = coerce_bool(normalized.get("isNoPeople"), default=False)
         return normalized
 
 

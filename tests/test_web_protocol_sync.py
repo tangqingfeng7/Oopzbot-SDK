@@ -1,0 +1,99 @@
+"""按 Oopz 网页端（app version 91628）实际返回的结构做的离线回归测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from oopz_sdk import models
+from oopz_sdk.events.parser import EventParser
+from oopz_sdk.models.event import ChannelCreateEvent, ChannelDeleteEvent, MessageTopEvent
+from oopz_sdk.services.area import AreaService
+from oopz_sdk.services.channel import Channel
+
+
+class _Recorder:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    async def __call__(self, method, path, **kwargs):
+        self.calls.append((method, path, kwargs))
+        return self.response
+
+
+def _service(cls, response):
+    service = object.__new__(cls)
+    service._request_data = _Recorder(response)
+    return service
+
+
+def _event(event: int, body: dict):
+    return EventParser().parse({"time": "1", "event": event, "body": json.dumps(body)})
+
+
+def test_joined_areas_use_current_endpoint_and_skip_other_items() -> None:
+    area = {
+        "id": "a1", "code": "1", "name": "域", "avatar": "", "owner": "u1",
+        "groupID": "", "groupName": "", "itemType": "AREA", "areaLevel": 2,
+    }
+    service = _service(AreaService, [area, {"id": "r1", "name": "其它", "itemType": "ROOM"}])
+
+    result = asyncio.run(service.get_joined_areas())
+
+    assert service._request_data.calls[0][:2] == ("GET", "/trs/subscribe/v1/list")
+    assert [(x.area_id, x.level) for x in result] == [("a1", 2)]
+
+
+def test_joined_area_still_accepts_legacy_level() -> None:
+    info = models.JoinedAreaInfo.from_api({"id": "a", "name": "n", "owner": "u", "level": 3})
+    assert info.level == 3
+
+
+@pytest.mark.parametrize("channel_type, max_member", [("TEXT", None), ("VOICE", 100), ("ARTICLE", None)])
+def test_create_channel_body_matches_web_client(channel_type, max_member) -> None:
+    service = _service(Channel, {"id": "c1", "type": channel_type, "areaId": "a1", "groupId": "g1"})
+
+    asyncio.run(service.create_channel("a1", "name", "g1", channel_type))
+
+    body = service._request_data.calls[0][2]["body"]
+    assert body["vender"] == "TR"
+    assert body.get("maxMember") == max_member
+
+
+@pytest.mark.parametrize("code", [25, 64])
+def test_channel_create_events(code) -> None:
+    event = _event(code, {"area": "a1", "channel": "c1", "name": "n", "type": "TEXT", "textRoles": None})
+    assert isinstance(event, ChannelCreateEvent)
+    assert (event.event_name, event.area, event.channel, event.channel_type) == (
+        "channel.create", "a1", "c1", "TEXT",
+    )
+
+
+@pytest.mark.parametrize("code", [13, 15])
+def test_channel_delete_events(code) -> None:
+    event = _event(code, {"type": "", "area": "a1", "isNoPeople": False, "channel": "c1"})
+    assert isinstance(event, ChannelDeleteEvent)
+    assert (event.event_name, event.area, event.channel) == ("channel.delete", "a1", "c1")
+
+
+def test_message_top_events() -> None:
+    body = {"area": "a1", "areaPage": "", "channel": "c1", "messageId": "m1"}
+    top = _event(30, {**body, "type": "TOP", "message": {"messageId": "m1", "text": "hi"}})
+    cancel = _event(30, {**body, "type": "CANCEL_TOP", "message": None})
+
+    assert isinstance(top, MessageTopEvent)
+    assert (top.event_name, top.type, top.message["text"]) == ("message.top", "TOP", "hi")
+    assert (cancel.type, cancel.message_id, cancel.message) == ("CANCEL_TOP", "m1", None)
+
+
+def test_new_response_fields() -> None:
+    profile = models.Profile.from_api({"uid": "u", "memberLevel": 1, "isRobot": True, "gender": None})
+    assert (profile.member_level, profile.is_robot, profile.gender) == (1, True, 0)
+    assert models.UserInfo.from_api({"uid": "u", "isRobot": True}).is_robot is True
+    info = models.AreaInfo.from_api({"id": "a", "areaLevel": 2, "playmateAreaInfo": None})
+    assert (info.area_level, info.playmate_area_info) == (2, None)
+    assert models.AreaMembersPage.from_api({"members": [], "syncMode": "poll"}).sync_mode == "poll"
+    assert models.Message.from_api({"platform": "web", "fraudWarning": True}).fraud_warning is True

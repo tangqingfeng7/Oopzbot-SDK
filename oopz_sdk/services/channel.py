@@ -100,10 +100,10 @@ class Channel(BaseService):
             "name": name,
             "type": channel_type,
             "secret": secret,
+            "vender": "TR",
         }
-        if channel_type == models.ChannelType.ARTICLE.value:
-            body["vender"] = "TR"
-        else:
+        # 只有语音频道有人数上限，文字和帖子频道不带 maxMember
+        if channel_type in (models.ChannelType.VOICE.value, models.ChannelType.AUDIO.value):
             body["maxMember"] = 100
         # if channel_type == "VOICE":
         #     body["isTemp"] = False

@@ -94,6 +94,9 @@ class Message(BaseModel):
     is_mention_all: bool = Field(default=False, alias="isMentionAll")
     sender_is_bot: bool = Field(default=False, alias="senderIsBot")
     sender_bot_type: str = Field(default="", alias="senderBotType")
+    platform: str = ""
+    version_limit: int = Field(default=0, alias="versionLimit")
+    fraud_warning: bool = Field(default=False, alias="fraudWarning")
 
     style_tags: list[Any] = Field(default_factory=list, alias="styleTags")
 
@@ -127,11 +130,12 @@ class Message(BaseModel):
                 "displayName",
                 "referenceMessageId",
                 "senderBotType",
+                "platform",
         ):
             normalized[key] = str(normalized.get(key) or "")
 
         # 基础整数
-        for key in ("editTime", "areaCount", "duration"):
+        for key in ("editTime", "areaCount", "duration", "versionLimit"):
             try:
                 normalized[key] = int(normalized.get(key) or 0)
             except (TypeError, ValueError):
@@ -139,6 +143,7 @@ class Message(BaseModel):
 
         normalized["isMentionAll"] = coerce_bool(normalized.get("isMentionAll"), default=False)
         normalized["senderIsBot"] = coerce_bool(normalized.get("senderIsBot"), default=False)
+        normalized["fraudWarning"] = coerce_bool(normalized.get("fraudWarning"), default=False)
 
         # attachments
         attachments_raw = normalized.get("attachments", [])
