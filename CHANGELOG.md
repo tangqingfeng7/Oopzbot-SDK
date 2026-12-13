@@ -21,6 +21,8 @@
 - 修复 OneBot v11 私聊和 v12 发送艾特消息时抛出 `TypeError`，v11 群消息补传艾特列表。
 - 修复 OneBot v11、v12 中对方撤回私信的通知与原消息 `message_id` 不一致。
 - 历史消息接口返回的艾特不含用户 ID，现从正文补全，`Message.segments` 可以正确识别。
+- 修复目标成员处于禁言或禁麦状态时，`get_area_user_detail()`、`get_area_info()` 因到期时间为整数而抛出校验错误；`edit_user_role()` 和 OneBot 的成员信息查询也受此影响。
+- 修复 `articles.upload_image()` 上传 PNG 等图片时被服务端以“参数有误”拒绝，现与网页端一致按 `WEBP` 申请上传地址。
 - `update_self_introduction()` 成功后清理当前账号的资料缓存，`get_self_detail()` 不再返回旧的自我介绍。
 - `Message` 补充自定义表情消息的 `sticker_id`、`file_key`、`url`、`animated` 字段，消息事件和历史消息都能读取。
 

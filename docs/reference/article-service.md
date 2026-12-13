@@ -130,7 +130,7 @@ result = await client.articles.delete_section(
     | --- | --- | --- | --- | --- |
     | `area` | `str` | 是 | - | 域 ID。 |
     | `channel` | `str` | 是 | - | 帖子频道 ID。 |
-    | `media_type` | `str` | 否 | `"WEBP"` | 媒体类型，例如 `"WEBP"`、`"PNG"`、`"JPG"`、`"MP4"`。 |
+    | `media_type` | `str` | 否 | `"WEBP"` | 媒体类型。图片用 `"WEBP"`，与实际格式无关；实测服务端会拒绝 `"PNG"`。 |
     | `operations` | `str \| None` | 否 | `None` | 可选腾讯云数据万象图片裁剪规则（如 `"imageMogr2/cut/635x379x17x0"`）。 |
 
 === "返回值"
@@ -167,7 +167,7 @@ print(att.resource, att.width, att.height)
     | `area` | `str` | 是 | - | 域 ID。 |
     | `channel` | `str` | 是 | - | 帖子频道 ID。 |
     | `file` | `ImageInput` | 是 | - | 本地路径、`Path`、`bytes`、base64 / data URL 或 file-like 对象。 |
-    | `media_type` | `str \| None` | 否 | `None` | 图片类型（`WEBP`、`PNG`、`JPG`、`GIF`、`BMP`）；不传时按文件内容自动推断，上传时自动携带对应的 `Content-Type`。 |
+    | `media_type` | `str \| None` | 否 | `None` | 申请上传地址用的图片类型，一般不用传。不传时与网页端一致使用 `WEBP`，`Content-Type` 按文件实际格式填写；传入 `PNG` 会被服务端拒绝。 |
     | `operations` | `str \| None` | 否 | `None` | 可选图片裁剪规则；传入时会自动附带 `Pic-Operations` 请求头。 |
 
 === "返回值"
@@ -292,7 +292,7 @@ print(post.article_id, post.state)
     | `title` | `str` | 是 | - | 帖子标题，不能为空。 |
     | `content` | `str` | 是 | - | 帖子正文。 |
     | `section_id` | `int` | 否 | `0` | 发布到的分区 ID，`0` 表示不指定分区。 |
-    | `attachments` | `Sequence[ArticleAttachment \| Mapping] \| None` | 否 | `None` | 附件列表（通过 `upload_image` 获取）。 |
+    | `attachments` | `Sequence[ArticleAttachment \| Mapping] \| None` | 否 | `None` | 附件列表（通过 `upload_image` 获取）。服务端要求至少有一张图片作为封面，不传会返回“参数有误”。 |
     | `cover_index` | `int` | 否 | `0` | 作为封面的附件索引；无附件时只能为 `0`。 |
     | `show_cover` | `bool \| int` | 否 | `True` | 是否在帖子详情内显示封面（`True`/`1` 显示，`False`/`0` 不显示）。 |
 

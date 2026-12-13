@@ -97,3 +97,11 @@ def test_new_response_fields() -> None:
     assert (info.area_level, info.playmate_area_info) == (2, None)
     assert models.AreaMembersPage.from_api({"members": [], "syncMode": "poll"}).sync_mode == "poll"
     assert models.Message.from_api({"platform": "web", "fraudWarning": True}).fraud_warning is True
+
+
+@pytest.mark.parametrize("model", [models.AreaInfo, models.AreaUserDetail])
+def test_mute_expiry_accepts_integer_timestamp(model) -> None:
+    muted = model.from_api({"disableTextTo": 1797151117000, "disableVoiceTo": "1797151126000"})
+    assert (muted.disable_text_to, muted.disable_voice_to) == ("1797151117000", "1797151126000")
+    normal = model.from_api({"disableTextTo": None, "disableVoiceTo": None})
+    assert (normal.disable_text_to, normal.disable_voice_to) == (None, None)

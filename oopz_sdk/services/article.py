@@ -251,7 +251,8 @@ class Article(BaseService):
         presign = await self.get_upload_presign(
             area=area,
             channel=channel,
-            media_type=resolved_media_type,
+            # 网页端不论图片格式都按 WEBP 申请地址，按实际格式申请 PNG 会被拒绝
+            media_type=explicit_media_type or "WEBP",
             operations=op_text,
         )
 
