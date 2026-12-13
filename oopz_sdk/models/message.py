@@ -62,7 +62,7 @@ class MediaInfo(BaseModel):
 
 
 def _fill_mention_persons(mention_list: list[Any], text: str) -> list[Any]:
-    """历史消息接口返回的艾特不含 person，按顺序从正文的 (met)uid(met) 中补全。"""
+    """历史消息接口返回的艾特 person 为空，按顺序从正文的 (met)uid(met) 中补全。"""
     def is_missing(item: Any) -> bool:
         return isinstance(item, Mapping) and not item.get("person")
 
@@ -79,6 +79,20 @@ def _fill_mention_persons(mention_list: list[Any], text: str) -> list[Any]:
         {**item, "person": next(persons, "")} if is_missing(item) else item
         for item in mention_list
     ]
+
+
+def _lift_sticker_attachment(message: dict[str, Any]) -> None:
+    """历史消息接口把自定义表情放在 attachments 里，移到顶层，与消息事件一致。"""
+    attachments = message.get("attachments")
+    if message.get("type") != "STICKER" or not isinstance(attachments, list):
+        return
+    for item in attachments:
+        if isinstance(item, Mapping) and item.get("attachmentType") == "STICKER":
+            message["id"] = message.get("id") or item.get("stickerId")
+            for key in ("fileKey", "url", "animated"):
+                message[key] = message.get(key) or item.get(key)
+            message["attachments"] = [other for other in attachments if other is not item]
+            return
 
 
 class Message(BaseModel):
@@ -118,7 +132,7 @@ class Message(BaseModel):
     version_limit: int = Field(default=0, alias="versionLimit")
     fraud_warning: bool = Field(default=False, alias="fraudWarning")
 
-    # 仅自定义表情消息（type=STICKER）下发，这类消息的 text / content 为空
+    # 仅自定义表情消息（type=STICKER）有值，这类消息的 text / content 为空
     sticker_id: str = Field(default="", alias="id")
     file_key: str = Field(default="", alias="fileKey")
     url: str = ""
@@ -138,6 +152,7 @@ class Message(BaseModel):
             raise OopzApiError("invalid message payload: expected dict", payload=data)
 
         normalized = dict(data)
+        _lift_sticker_attachment(normalized)
 
         # 基础字符串字段
         for key in (
