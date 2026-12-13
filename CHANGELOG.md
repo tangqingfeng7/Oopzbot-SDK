@@ -3,9 +3,14 @@
 ## 未发布
 
 - `Person` 支持读取用户的当前动态和展示开关，以及设置或清空当前账号的游戏、听歌动态。设置游戏动态时可指定官方游戏图标 ID。
+- 新增原生语音后端，语音功能不再需要安装 Chromium。它用 aiortc 直接接入 Agora，断线后自动重连并继续播放；加入失败时的异常会说明具体原因。
 
 ### 变更
 
+- `voice_backend` 默认值由 `browser` 改为 `native`，其他取值现在会报错。原生后端只通过 UDP 发送音频；网络不允许出站 UDP 时，请设置 `voice_backend="browser"` 使用原来的浏览器后端。
+- 新增依赖 `aiortc` 和 `av`。
+- `playwright` 改为可选依赖，默认安装不再包含。使用浏览器登录或 `voice_backend="browser"` 时，请安装 `oopz-sdk[browser]`。
+- `oopz-login` 命令默认改用 API 登录；需要浏览器登录时加 `--browser`，使用 `--headful` 等浏览器选项时会自动启用。
 - 按 Oopz 网页端当前协议同步接口：
   - `get_joined_areas()` 改用 `/trs/subscribe/v1/list`，只返回域；新接口不返回 `banner`、`subscript`，这两个字段固定为默认值。
   - `Channel.create_channel()` 对所有频道类型发送 `vender`，只有语音频道发送 `maxMember`。
