@@ -165,3 +165,16 @@ def test_private_message_and_recall_events() -> None:
     assert (recall.event_name, recall.person, recall.channel, recall.message_id, recall.area) == (
         "recall.private", "friend", "session", "1", "",
     )
+
+
+def test_history_mentions_recover_person_from_text() -> None:
+    first, second = "a" * 32, "b" * 32
+    blank = {"person": "", "isBot": False, "botType": "", "offset": 0}
+    text = f"(met)All(met) (met){first}(met) (met){first}(met) (met){second}(met)"
+    message = Message.from_api({"messageId": "1", "text": text, "mentionList": [blank, blank, blank]})
+    assert [m.person for m in message.mention_list] == [first, second, ""]
+    assert [s.person for s in message.segments if isinstance(s, Mention)] == [first, first, second]
+
+    # 服务端没有声明艾特时，正文里的标记仍按普通文字处理
+    plain = Message.from_api({"messageId": "1", "text": f"(met){first}(met)", "mentionList": []})
+    assert not any(isinstance(s, Mention) for s in plain.segments)

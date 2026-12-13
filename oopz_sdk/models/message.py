@@ -10,7 +10,7 @@ from .attachment import Attachment
 from .base import BaseModel
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.utils.payload import coerce_bool
-from .segment import parse_message_segments, Text
+from .segment import MENTION_RE, parse_message_segments, Text
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,26 @@ class MediaInfo(BaseModel):
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> "MediaInfo":
         return cls.model_validate(data)
+
+
+def _fill_mention_persons(mention_list: list[Any], text: str) -> list[Any]:
+    """历史消息接口返回的艾特不含 person，按顺序从正文的 (met)uid(met) 中补全。"""
+    def is_missing(item: Any) -> bool:
+        return isinstance(item, Mapping) and not item.get("person")
+
+    if not any(is_missing(item) for item in mention_list):
+        return mention_list
+
+    known = {item.get("person") for item in mention_list if isinstance(item, Mapping)}
+    persons = iter([
+        person
+        for person in dict.fromkeys(match.group(2) for match in MENTION_RE.finditer(text))
+        if person != "All" and person not in known
+    ])
+    return [
+        {**item, "person": next(persons, "")} if is_missing(item) else item
+        for item in mention_list
+    ]
 
 
 class Message(BaseModel):
@@ -180,7 +200,10 @@ class Message(BaseModel):
         if not isinstance(mention_list, list):
             normalized["mentionList"] = []
         else:
-            normalized["mentionList"] = mention_list
+            normalized["mentionList"] = _fill_mention_persons(
+                mention_list,
+                str(normalized.get("text") or normalized.get("content") or ""),
+            )
 
         # styleTags
         style_tags = normalized.get("styleTags", [])
