@@ -16,6 +16,12 @@
 
 - 识别新的频道创建事件 `64` 和频道删除事件 `15`，仍分发为 `channel.create`、`channel.delete`；此前它们是未知事件，频道缓存也不会失效。
 - 新增消息置顶事件 `30`，分发为 `message.top`。
+- 撤回表情回应时发送 `WITHDRAWN`，与网页端一致；此前发送的是 `WITHDRAW`。
+- 使用 `Mention`、`MentionAll` 片段发送消息时自动填写 `mentionList`、`isMentionAll`；此前两者为空。
+- 修复 OneBot v11 私聊和 v12 发送艾特消息时抛出 `TypeError`，v11 群消息补传艾特列表。
+- 修复 OneBot v11、v12 中对方撤回私信的通知与原消息 `message_id` 不一致。
+- `update_self_introduction()` 成功后清理当前账号的资料缓存，`get_self_detail()` 不再返回旧的自我介绍。
+- `Message` 补充自定义表情消息的 `sticker_id`、`file_key`、`url`、`animated` 字段。
 
 ## 0.17.1
 

@@ -105,11 +105,15 @@ def _message_delete_event(
 ) -> JsonDict:
 
     if event.event_type == EVENT_PRIVATE_MESSAGE_DELETE:
+        # 私信撤回事件不带 target。对方撤回时接收者是当前账号，
+        # 需要与消息事件使用同样的参数，两边的 message_id 才会一致。
+        self_id = self_info["user_id"]
+        target = event.person if event.person == self_id else self_id
         ob_message_id = make_ob_message_id(
             oopz_message_id=event.message_id,
             detail_type="private",
             channel=event.channel,
-            target=event.person,
+            target=target,
             user_id=event.person,
         )
 

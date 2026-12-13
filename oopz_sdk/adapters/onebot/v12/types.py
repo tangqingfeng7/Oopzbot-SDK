@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping, TypedDict
 
+from oopz_sdk.models.message import MentionInfo
+
 
 JsonDict = dict[str, Any]
 DetailType = Literal["private", "channel", "group"]
@@ -30,7 +32,7 @@ class ActionResponse(TypedDict, total=False):
 @dataclass(slots=True)
 class SendParts:
     parts: list[Any]
-    mention_list: list[dict[str, Any]]
+    mention_list: list[MentionInfo]
     is_mention_all: bool
     reference_message_id: str | None
 

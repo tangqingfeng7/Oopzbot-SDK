@@ -98,6 +98,12 @@ class Message(BaseModel):
     version_limit: int = Field(default=0, alias="versionLimit")
     fraud_warning: bool = Field(default=False, alias="fraudWarning")
 
+    # 仅自定义表情消息（type=STICKER）下发，这类消息的 text / content 为空
+    sticker_id: str = Field(default="", alias="id")
+    file_key: str = Field(default="", alias="fileKey")
+    url: str = ""
+    animated: bool = False
+
     style_tags: list[Any] = Field(default_factory=list, alias="styleTags")
 
     reference_message: Any = Field(default=None, alias="referenceMessage")
@@ -131,6 +137,9 @@ class Message(BaseModel):
                 "referenceMessageId",
                 "senderBotType",
                 "platform",
+                "id",
+                "fileKey",
+                "url",
         ):
             normalized[key] = str(normalized.get(key) or "")
 
@@ -143,6 +152,7 @@ class Message(BaseModel):
 
         normalized["isMentionAll"] = coerce_bool(normalized.get("isMentionAll"), default=False)
         normalized["senderIsBot"] = coerce_bool(normalized.get("senderIsBot"), default=False)
+        normalized["animated"] = coerce_bool(normalized.get("animated"), default=False)
         normalized["fraudWarning"] = coerce_bool(normalized.get("fraudWarning"), default=False)
 
         # attachments
@@ -229,7 +239,7 @@ class MentionInfo(BaseModel):
         normalized["botType"] = str(normalized.get("botType") or "")
 
         try:
-            normalized["offset"] = int(normalized.get("offset") or 0)
+            normalized["offset"] = int(normalized.get("offset", -1))
         except (TypeError, ValueError):
             normalized["offset"] = -1
 

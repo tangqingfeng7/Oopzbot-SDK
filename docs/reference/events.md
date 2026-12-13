@@ -44,7 +44,7 @@
 | `area`            | `str`           | 域 ID。私信撤回时通常为空。     |
 | `channel`         | `str`           | 频道 ID 或私信会话 ID。     |
 | `message_id`      | `str`           | 被撤回消息 ID。           |
-| `person`          | `str`           | 触发撤回的用户 UID。        |
+| `person`          | `str`           | 被撤回消息的作者 UID。域主撤回他人消息时，也是原作者而不是操作人。 |
 | `is_mention_all`  | `bool`          | 被撤回消息是否曾艾特全体。       |
 | `mention_list`    | `list[Any]`     | 被撤回消息上的 mention 列表。 |
 

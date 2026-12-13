@@ -6,7 +6,7 @@ from typing import Optional, Any, List, Literal
 
 from oopz_sdk import models
 from oopz_sdk.exceptions import OopzApiError
-from oopz_sdk.models.segment import Image, Segment
+from oopz_sdk.models.segment import Image, Mention, MentionAll, Segment
 from oopz_sdk.models.message import MentionInfo
 from oopz_sdk.services import BaseService
 from oopz_sdk.utils.image import get_image_info, guess_image_ext, get_image_info_from_bytes, guess_image_ext_from_bytes, \
@@ -21,6 +21,23 @@ def _raise_invalid_mention(value):
     raise TypeError(
         f"mention_list must contain MentionInfo models, got {type(value).__name__}"
     )
+
+
+def _collect_mentions(
+        parts: tuple[str | Segment, ...],
+        mention_list: Optional[list],
+        is_mention_all: bool,
+) -> tuple[list, bool]:
+    """把 Mention / MentionAll 片段补进 mentionList 和 isMentionAll。"""
+    mentions = list(mention_list or [])
+    known = {item.person for item in mentions if isinstance(item, MentionInfo)}
+    for part in parts:
+        if isinstance(part, MentionAll):
+            is_mention_all = True
+        elif isinstance(part, Mention) and part.person not in known:
+            known.add(part.person)
+            mentions.append(MentionInfo(person=part.person))
+    return mentions, is_mention_all
 
 
 class Message(BaseService):
@@ -38,7 +55,6 @@ class Message(BaseService):
             if not isinstance(attachment, models.Attachment):
                 raise TypeError("attachments must contain Attachment models")
             manual_attachments.append(attachment.to_payload())
-        # todo 已知问题: mentionList没有处理, 但是不影响使用
         has_segment_parts = any(not isinstance(part, str) for part in message_parts)
         if has_segment_parts and manual_attachments:
             raise ValueError("Manual attachments cannot be used together with Segment-style message parts")
@@ -140,6 +156,7 @@ class Message(BaseService):
             *texts,
             attachments=attachments,
         )
+        mention_list, is_mention_all = _collect_mentions(texts, mention_list, is_mention_all)
 
         default_style = ["IMPORTANT"] if self._config.use_announcement_style else []
         final_style_tags = style_tags if style_tags is not None else default_style
@@ -199,6 +216,7 @@ class Message(BaseService):
             *texts,
             attachments=attachments,
         )
+        mention_list, is_mention_all = _collect_mentions(texts, mention_list, is_mention_all)
 
         body, client_message_id, timestamp = self._build_message_payload(
             area="",
@@ -387,9 +405,10 @@ class Message(BaseService):
             message_id: str,
             channel: str,
             emoji: str,
-            reaction_type: Literal["REPLY", "WITHDRAW"],
+            reaction_type: Literal["REPLY", "WITHDRAWN"],
             area: str = "",
             target: str = "",
+            anchor: str = "",
     ) -> models.OperationResult:
         """发送 reaction 操作：频道 / 私信共用。"""
         if message_id.strip() == "":
@@ -404,7 +423,6 @@ class Message(BaseService):
                 raise ValueError("area is required for channel reaction")
 
             endpoint = "/im/session/v1/gimReaction"
-            anchor = ""
             body_target = ""
 
         elif scope == "private":
@@ -439,14 +457,16 @@ class Message(BaseService):
             area: str,
             channel: str,
             emoji: str,
+            anchor: str = "",
     ) -> models.OperationResult:
-        """给频道消息添加表情反应。"""
+        """给频道消息添加表情反应，anchor 为消息作者的 UID（网页端会传，可省略）。"""
         return await self._send_reaction(
             scope="channel",
             message_id=message_id,
             area=area,
             channel=channel,
             emoji=emoji,
+            anchor=anchor,
             reaction_type="REPLY",
         )
 
@@ -456,15 +476,17 @@ class Message(BaseService):
             area: str,
             channel: str,
             emoji: str,
+            anchor: str = "",
     ) -> models.OperationResult:
-        """撤回频道消息表情反应。"""
+        """撤回频道消息表情反应，anchor 为消息作者的 UID（网页端会传，可省略）。"""
         return await self._send_reaction(
             scope="channel",
             message_id=message_id,
             area=area,
             channel=channel,
             emoji=emoji,
-            reaction_type="WITHDRAW",
+            anchor=anchor,
+            reaction_type="WITHDRAWN",
         )
 
     async def add_private_reaction(
@@ -502,7 +524,7 @@ class Message(BaseService):
             channel=channel,
             target=target,
             emoji=emoji,
-            reaction_type="WITHDRAW",
+            reaction_type="WITHDRAWN",
         )
 
     async def get_channel_reaction_persons(self, message_id: str, channel: str, emoji: str, page: int = 1,
