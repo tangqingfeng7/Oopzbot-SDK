@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .base import BaseModel
 from oopz_sdk.exceptions import OopzApiError
@@ -207,6 +207,69 @@ class MessageReactionEvent(Event):
         normalized["emoji"] = normalized.get("emoji", "")
         normalized["type"] = normalized.get("type", "")
         return normalized
+
+class MessageTopEvent(Event):
+    """频道消息置顶状态变化。``type`` 为 ``TOP`` 或 ``CANCEL_TOP``。"""
+    area: str = ""
+    area_page: str = Field(default="", alias="areaPage")
+    channel: str = ""
+    message_id: str = Field(default="", alias="messageId")
+    type: str = ""
+    # 置顶时是完整的消息内容，取消置顶时服务端下发 null
+    message: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_and_normalize(cls, data: Any) -> Any:
+        normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
+        for key in ("area", "areaPage", "channel", "messageId", "type"):
+            normalized[key] = str(normalized.get(key) or "")
+        message = normalized.get("message")
+        normalized["message"] = dict(message) if isinstance(message, dict) else None
+        return normalized
+
+
+class ScreenShareEvent(Event):
+    """语音频道成员开始或停止屏幕分享。``state`` 为 ``OPEN`` 或 ``CLOSE``。"""
+    area: str = ""
+    channel: str = ""
+    uid: str = ""
+    state: str = ""
+    # 停止分享时服务端下发空字符串
+    dimensions: str = ""
+    framerate: str = ""
+    people_limit: int = Field(default=0, alias="peopleLimit")
+    screen_type: str = Field(default="", alias="screenType")
+
+
+class ArticleStatusEvent(Event):
+    """帖子审核结果或状态变化。``title`` 只有审核事件会下发。"""
+    area: str = Field(default="", alias="areaId")
+    channel: str = Field(default="", alias="channelId")
+    article_id: str = Field(default="", alias="articleId")
+    title: str = ""
+    state: str = ""
+
+
+class ArticleInteractionEvent(Event):
+    """其他用户对帖子或评论的互动。
+
+    ``action``：1 点赞帖子，2 点赞评论，3 评论帖子，4 回复评论，5 在帖子中艾特，6 在评论中艾特。
+    """
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    interaction_id: str = Field(default="", alias="interactionId")
+    actor_uid: str = Field(default="", alias="actorUid")
+    action: int = 0
+    area: str = Field(default="", alias="areaId")
+    channel: str = Field(default="", alias="channelId")
+    article_id: str = Field(default="", alias="articleId")
+    article_title: str = Field(default="", alias="articleTitle")
+    article_cover: str = Field(default="", alias="articleCover")
+    comment_id: str = Field(default="", alias="commentId")
+    comment_content: str = Field(default="", alias="commentContent")
+    created_at: str = Field(default="", alias="createdAt")
+
 
 class AreaDisableEvent(Event):
     ack_id: str = Field(default="", alias="ackId")
@@ -420,13 +483,15 @@ class ChannelCreateEvent(Event):
 
 
 class ChannelDeleteEvent(Event):
-    """频道删除事件（EVENT_CHANNEL_DELETE = 13）。
+    """频道删除事件（EVENT_AREA_CHANNEL_DELETE = 15，旧版为 EVENT_CHANNEL_DELETE = 13）。
 
     body 里常见字段：`area`、`channel`；其它字段按实际协议逐步加。
     """
     area: str = ""
     channel: str = ""
     ack_id: str = Field(default="", alias="ackId")
+    type: str = ""
+    is_no_people: bool = Field(default=False, alias="isNoPeople")
 
     @model_validator(mode="before")
     @classmethod
@@ -435,6 +500,8 @@ class ChannelDeleteEvent(Event):
         normalized["area"] = str(normalized.get("area") or "")
         normalized["channel"] = str(normalized.get("channel") or "")
         normalized["ackId"] = str(normalized.get("ackId") or "")
+        normalized["type"] = str(normalized.get("type") or "")
+        normalized["isNoPeople"] = coerce_bool(normalized.get("isNoPeople"), default=False)
         return normalized
 
 

@@ -18,18 +18,6 @@
 pip install oopz-sdk
 ```
 
-如果需要使用语音相关能力，再安装 Chromium：
-
-```bash
-python -m playwright install chromium
-```
-
-Linux 服务器如果缺少浏览器依赖，可继续执行：
-
-```bash
-python -m playwright install-deps chromium
-```
-
 验证 SDK 是否安装成功：
 
 ```bash

@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 
 from oopz_sdk.adapters.onebot.v12.types import MessageRecord, MessageStore
 from oopz_sdk.models.event import HeartbeatEvent, ServerIdEvent
+from oopz_sdk.models.message import MentionInfo
 from oopz_sdk.models.segment import Mention
 
 from .event import to_v11_event
@@ -322,6 +323,7 @@ class OneBotV11Adapter:
             *send_parts.parts,
             area=area,
             channel=channel,
+            mention_list=send_parts.mention_list,
             is_mention_all=send_parts.is_mention_all,
         )
 
@@ -771,7 +773,7 @@ class OneBotV11Adapter:
 
         return V11SendParts(
             parts=resolved_parts,
-            mention_list=resolved_mentions,
+            mention_list=[MentionInfo(person=uid) for uid in resolved_mentions],
             is_mention_all=send_parts.is_mention_all,
         )
 

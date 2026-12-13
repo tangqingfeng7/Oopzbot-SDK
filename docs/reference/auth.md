@@ -4,8 +4,8 @@
 
 Oopz SDK 当前支持两类认证方式：
 
-1. 使用已有底层凭据：`device_id`、`person_uid`、`jwt_token`、`private_key` (可选)
-2. 使用账号密码登录，并自动提取 SDK 需要的底层凭据
+1. 使用手机号和密码登录（推荐），直接调用登录接口，不需要浏览器
+2. 使用已有底层凭据：`device_id`、`person_uid`、`jwt_token`、`private_key` (可选)
 
 一般推荐应用代码使用 `OopzConfig` 完成认证，然后再创建 `OopzBot` 或其他客户端。
 
@@ -86,10 +86,10 @@ if __name__ == "__main__":
 | method             | 说明                              |
 |--------------------|---------------------------------|
 | `auto`             | 默认值。优先使用完整凭据；如果提供了账号密码，则执行密码登录。 |
-| `credentials`      | 只使用已有底层凭据，不进行账号密码登录。            |
 | `password`         | 使用纯 API 账号密码登录，与 `password_api` 相同，不自动回退浏览器。 |
 | `password_api`     | 使用账号密码接口登录。                     |
-| `password_browser` | 使用浏览器自动登录流程。                    |
+| `credentials`      | 只使用已有底层凭据，不进行账号密码登录。            |
+| `password_browser` | 使用浏览器登录，需要[额外安装 Playwright](../guide/installation.md#可选浏览器功能)。 |
 
 示例：
 
@@ -125,12 +125,12 @@ config.login(
 
 | 环境变量               | 说明          |
 |--------------------|-------------|
+| `OOPZ_LOGIN_PHONE` | 登录的手机号。     |
+| `OOPZ_LOGIN_PASSWORD` | 登录的密码。      |
 | `OOPZ_DEVICE_ID`   | 当前登录设备 ID。  |
 | `OOPZ_PERSON_UID`  | 当前登录账号 UID。 |
 | `OOPZ_JWT_TOKEN`   | 登录态 JWT。    |
 | `OOPZ_PRIVATE_KEY` | RSA 私钥 PEM。 |
-| `OOPZ_LOGIN_PHONE` | 登录的手机号。     |
-| `OOPZ_LOGIN_PASSWORD` | 登录的密码。      |
 | `OOPZ_APP_VERSION` | 可选，客户端版本。   |
 | `OOPZ_BASE_URL` | 可选，登录后的 HTTP API 网关，默认 `https://gateway.oopz.cn`。 |
 | `OOPZ_WS_URL` | 可选，WebSocket 网关；未设置时按 HTTP 网关自动配对。 |
@@ -153,9 +153,9 @@ $env:OOPZ_LOGIN_METHOD = "auto"
 
 ```text
 auto
-credentials
 password
 password_api
+credentials
 password_browser
 ```
 
@@ -339,9 +339,36 @@ print(credentials.masked())
 
 ---
 
+## `login_with_password_sync(phone, password, ...)`
+
+同步包装，适合一次性脚本：
+
+```python
+import getpass
+import os
+
+from oopz_sdk import login_with_password_sync
+
+credentials = login_with_password_sync(
+    os.environ["OOPZ_LOGIN_PHONE"],
+    getpass.getpass("OOPZ 密码: "),
+)
+
+print(credentials.masked())
+```
+
+---
+
 ## `login_with_playwright_password(phone, password, ...)`
 
 **显式**的浏览器（Playwright）账号密码登录函数，仅在确需浏览器交互（例如处理验证码/风控）时使用。返回值同样是 `OopzLoginCredentials`。
+
+使用前需要安装可选依赖：
+
+```bash
+pip install "oopz-sdk[browser]"
+python -m playwright install chromium
+```
 
 ```python
 from oopz_sdk import login_with_playwright_password
@@ -366,24 +393,6 @@ credentials = await login_with_playwright_password(
 | `proxy`                    | `ProxyConfig \| dict \| str \| None` | `None` | 登录浏览器使用的代理。                       |
 
 ---
-
-## `login_with_password_sync(phone, password, ...)`
-
-同步包装，适合一次性脚本：
-
-```python
-import getpass
-import os
-
-from oopz_sdk import login_with_password_sync
-
-credentials = login_with_password_sync(
-    os.environ["OOPZ_LOGIN_PHONE"],
-    getpass.getpass("OOPZ 密码: "),
-)
-
-print(credentials.masked())
-```
 
 ## `OopzLoginCredentials`
 

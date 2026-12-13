@@ -7,8 +7,20 @@ from typing import Any
 from oopz_sdk import models
 from oopz_sdk.services import BaseService
 from oopz_sdk.transport.voice_browser import BrowserVoiceTransport
+from oopz_sdk.transport.voice_native import NativeVoiceTransport
 
 logger = logging.getLogger(__name__)
+
+
+def create_voice_backend(config) -> NativeVoiceTransport | BrowserVoiceTransport:
+    """按 ``config.voice_backend`` 创建语音后端。"""
+    if config.voice_backend == "native":
+        return NativeVoiceTransport(config)
+    if config.voice_backend == "browser":
+        return BrowserVoiceTransport(config)
+    raise ValueError(
+        f"voice_backend must be 'native' or 'browser', got {config.voice_backend!r}"
+    )
 
 
 class Voice(BaseService):
@@ -16,13 +28,13 @@ class Voice(BaseService):
 
     Responsibilities:
     - call Oopz `enter_channel(..., channel_type="VOICE")` to obtain `ChannelSign`
-    - join/publish via `BrowserVoiceTransport`
+    - join/publish via the configured backend (`native` or `browser`)
     - periodically re-send the identity bridge payload used by Oopzbot
     """
 
     def __init__(self, owner, config, transport, signer, cache):
         super().__init__(owner, config, transport, signer, cache)
-        self.backend = BrowserVoiceTransport(config)
+        self.backend = create_voice_backend(config)
         self._current_sign: models.ChannelSign | None = None
         self._current_area: str | None = None
         self._current_channel: str | None = None
@@ -36,7 +48,7 @@ class Voice(BaseService):
 
     async def _cleanup_failed_join(self, area: str, channel: str) -> None:
         """
-        `enter_channel` 成功后若浏览器/Agora 未就绪或加入失败，服务端可能仍认为在语音房；
+        `enter_channel` 成功后若语音后端/Agora 未就绪或加入失败，服务端可能仍认为在语音房；
         尽力退出 Agora 并调用服务端 `leave_voice_channel`，避免残留状态。
         """
         try:
@@ -97,7 +109,7 @@ class Voice(BaseService):
 
         if not ok:
             await self._cleanup_failed_join(area, channel)
-            raise RuntimeError("failed to join Agora room from browser backend")
+            raise RuntimeError("failed to join Agora room")
 
         self._current_sign = sign
         self._current_area = area
@@ -105,16 +117,14 @@ class Voice(BaseService):
         self._current_uid = rtc_uid
 
         try:
-            # 首次发送身份绑定：浏览器端没有可用 WebSocket 时 agoraSendIdentity 会
-            # 返回 {ok:false}，BrowserVoiceTransport.send_identity 因此返回 False。
+            # 首次发送身份绑定：后端没有可用的 Agora 信令连接时 send_identity 返回 False。
             # 这种情况下机器人虽然进了 Agora 房间，但服务端/其他客户端没法把 Oopz
             # UID 与 Agora UID 对齐，必须视为加入失败、完整回滚；心跳循环里的后续
             # 失败（_send_identity_once）可以容忍，记录 debug 日志即可。
             sent = await self._send_identity_once()
             if not sent:
                 raise RuntimeError(
-                    "voice identity bridge not ready: "
-                    "browser WebSocket missing or agoraSendIdentity returned ok=false"
+                    "voice identity bridge not ready: Agora signaling is not connected"
                 )
             await self._start_identity_heartbeat()
         except Exception:
@@ -181,7 +191,7 @@ class Voice(BaseService):
         return await self.backend.get_current_time()
 
     async def _send_identity_once(self) -> bool:
-        """向浏览器桥发送身份绑定。返回 True 代表浏览器端 ack 成功。
+        """发送身份绑定。返回 True 代表后端确认发送成功。
 
         首次失败需要在 ``join`` 里触发回滚，后续心跳循环里失败只记日志、等下次重试。
         """

@@ -1,15 +1,13 @@
 """语音频道加入与播放音频示例。
 
-依赖：
-- `Voice` 使用 `BrowserVoiceTransport`（Playwright + Chromium）驱动 Agora Web SDK。
-  运行前需安装浏览器：`python -m playwright install chromium`。
-- `OopzConfig.voice_browser_headless` 默认 True。调试时可传 False 查看真实窗口。
+说明：
+- 默认的原生后端随 SDK 安装，不需要浏览器；服务器需要允许出站 UDP。
 - `OopzConfig.agora_app_id` 已内置 Oopz 官方 AppID，一般无需改动。
 
 流程：
 1. `asyncio.create_task(bot.start())` 在后台启动 REST + WS（`start()` 本身会一直
    阻塞在 WS 事件循环里，不能直接 `await`）；通过 `@bot.on_ready` 等待连接建好。
-2. `bot.voice.start()` 启动浏览器后端（首次较慢）。
+2. `bot.voice.start()` 提前启动语音后端，可省略，`join()` 会自动启动。
 3. `bot.voice.join(...)` 进入语音房；返回的 `ChannelSign` 里带 rtc 信息。
 4. `bot.voice.play_url(...)` 或 `play_bytes(...)` / `play_file(...)` 推流到房间。
 5. `bot.voice.leave()` 离开语音房（同时会踢自己）。

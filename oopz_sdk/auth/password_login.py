@@ -611,7 +611,10 @@ async def login_with_playwright_password(
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
-        raise OopzPasswordLoginError("当前环境缺少 Playwright，请先安装 oopz-sdk 的完整依赖") from exc
+        raise OopzPasswordLoginError(
+            '浏览器登录需要 Playwright，请运行: pip install "oopz-sdk[browser]"，'
+            "再运行: python -m playwright install chromium"
+        ) from exc
 
     credentials: dict[str, Any] = {
         "person_uid": None,
@@ -827,7 +830,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="使用 OOPZ 账号密码登录并提取 SDK 凭据")
     parser.add_argument("--phone", default="", help="OOPZ 登录账号/手机号；不传则交互输入")
     parser.add_argument("--password", default="", help="OOPZ 登录密码；不传则安全输入，命令历史可能记录明文")
-    parser.add_argument("--timeout", type=float, default=90, help="等待登录响应的秒数")
+    parser.add_argument("--timeout", type=float, default=None, help="等待登录响应的秒数；默认 API 登录 20，浏览器登录 90")
+    parser.add_argument("--browser", action="store_true", help="改用浏览器登录，需要安装 oopz-sdk[browser]；使用下面的浏览器选项时自动启用")
     parser.add_argument("--headful", action="store_true", help="显示浏览器窗口，便于处理验证或调试")
     parser.add_argument("--browser-data-dir", default="", help="自定义浏览器 profile 目录")
     parser.add_argument("--chromium-executable-path", default="", help="自定义 Chromium/Chrome 可执行文件路径")
@@ -844,17 +848,29 @@ def main(argv: list[str] | None = None) -> int:
 
     phone = args.phone.strip() or input("OOPZ 账号/手机号: ").strip()
     password = args.password or getpass.getpass("OOPZ 密码: ")
-    # 本 CLI 是面向人工的凭据提取工具，全部参数（--headful/--browser-data-dir/...）
-    # 都服务于浏览器流程，故显式走 Playwright 登录，而非编程默认的纯 API 入口。
-    credentials = login_with_playwright_password_sync(
-        phone,
-        password,
-        timeout=args.timeout,
-        headless=not args.headful,
-        browser_data_dir=args.browser_data_dir or None,
-        chromium_executable_path=args.chromium_executable_path or None,
-        proxy=args.proxy or None,
+    use_browser = (
+        args.browser
+        or args.headful
+        or args.browser_data_dir
+        or args.chromium_executable_path
+        or args.proxy
     )
+    if use_browser:
+        credentials = login_with_playwright_password_sync(
+            phone,
+            password,
+            timeout=90 if args.timeout is None else args.timeout,
+            headless=not args.headful,
+            browser_data_dir=args.browser_data_dir or None,
+            chromium_executable_path=args.chromium_executable_path or None,
+            proxy=args.proxy or None,
+        )
+    else:
+        credentials = login_with_password_sync(
+            phone,
+            password,
+            timeout=20 if args.timeout is None else args.timeout,
+        )
 
     print(json.dumps(credentials.masked(), ensure_ascii=False, indent=2))
     if args.output:

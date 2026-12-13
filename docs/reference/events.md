@@ -44,7 +44,7 @@
 | `area`            | `str`           | 域 ID。私信撤回时通常为空。     |
 | `channel`         | `str`           | 频道 ID 或私信会话 ID。     |
 | `message_id`      | `str`           | 被撤回消息 ID。           |
-| `person`          | `str`           | 触发撤回的用户 UID。        |
+| `person`          | `str`           | 被撤回消息的作者 UID。域主撤回他人消息时，也是原作者而不是操作人。 |
 | `is_mention_all`  | `bool`          | 被撤回消息是否曾艾特全体。       |
 | `mention_list`    | `list[Any]`     | 被撤回消息上的 mention 列表。 |
 
@@ -100,7 +100,7 @@
 
 ## `ChannelCreateEvent`
 
-用于：`channel.create`（25，公开频道创建）。
+用于：`channel.create`（64；旧版事件为 25）。
 
 | 字段                       | 类型           | 说明                              |
 |--------------------------|--------------|---------------------------------|
@@ -133,13 +133,74 @@
 
 ## `ChannelDeleteEvent`
 
-用于：`channel.delete`（13，频道删除）。
+用于：`channel.delete`（15；旧版事件为 13）。
 
 | 字段        | 类型    | 说明           |
 |-----------|-------|--------------|
 | `area`    | `str` | 域 ID。        |
 | `channel` | `str` | 被删除频道 ID。    |
-| `ack_id`  | `str` | ACK ID。      |
+| `ack_id`  | `str` | ACK ID，仅旧版事件 13 下发。 |
+| `type`    | `str` | 服务端下发的类型，目前观察到的是空字符串。 |
+| `is_no_people` | `bool` | 对应 `isNoPeople`，含义尚未确认。 |
+
+## `MessageTopEvent`
+
+用于：`message.top`（30，置顶或取消置顶频道消息）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `area` | `str` | 域 ID。 |
+| `area_page` | `str` | 对应 `areaPage`。 |
+| `channel` | `str` | 频道 ID。 |
+| `message_id` | `str` | 消息 ID。 |
+| `type` | `str` | `TOP` 置顶，`CANCEL_TOP` 取消置顶。 |
+| `message` | `dict \| None` | 置顶时是原始消息内容，取消置顶时为 `None`。 |
+
+## `ArticleStatusEvent`
+
+用于：`article.audit`（103，帖子审核结果）、`article.status`（105，帖子状态变化）。自己发布或编辑帖子后两个事件都会收到，先后顺序不固定；其他成员发帖时只收到 `article.status`。删除帖子时未观察到事件。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `area` | `str` | 域 ID，对应 `areaId`。 |
+| `channel` | `str` | 帖子频道 ID，对应 `channelId`。 |
+| `article_id` | `str` | 帖子 ID。 |
+| `title` | `str` | 帖子标题，仅 `article.audit` 下发。 |
+| `state` | `str` | 帖子状态，审核通过为 `PUBLISHED`。 |
+
+## `ArticleInteractionEvent`
+
+用于：`article.interaction`（104，其他用户对帖子或评论的互动）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `interaction_id` | `str` | 互动记录 ID。 |
+| `actor_uid` | `str` | 操作者 UID。 |
+| `action` | `int` | 互动类型，见下表。 |
+| `area` | `str` | 域 ID，对应 `areaId`。 |
+| `channel` | `str` | 帖子频道 ID，对应 `channelId`。 |
+| `article_id` | `str` | 帖子 ID。 |
+| `article_title` | `str` | 帖子标题。 |
+| `article_cover` | `str` | 帖子封面的资源路径。 |
+| `comment_id` | `str` | 评论 ID，点赞帖子和在帖子中艾特时为空。点赞评论时是被点赞的评论。 |
+| `comment_content` | `str` | 评论正文，点赞帖子和在帖子中艾特时为空。 |
+| `created_at` | `str` | 互动时间，毫秒时间戳。 |
+
+| `action` | 含义 |
+|---|---|
+| `1` | 点赞帖子 |
+| `2` | 点赞评论 |
+| `3` | 评论帖子 |
+| `4` | 回复评论 |
+| `5` | 在帖子中艾特 |
+| `6` | 在评论中艾特；评论里艾特了当前账号时只下发 `6`，不再下发 `3` |
+
+```python
+@bot.on("article.interaction")
+async def on_interaction(ctx, event):
+    if event.action in (3, 4):
+        print(event.actor_uid, event.comment_content)
+```
 
 ## `VoiceChannelPresenceEvent`
 
@@ -165,6 +226,30 @@
       "body": "{\"area\":\"01KP...\",\"channel\":\"01KP...\",\"persons\":[\"2ce1...\"],\"sound\":\"\",\"fromChannel\":\"\",\"fromArea\":\"\",\"activeNum\":1,\"sort\":99999}"
     }
     ```
+
+## `ScreenShareEvent`
+
+用于：`voice.screen_share`（33，语音频道成员开始或停止屏幕分享）。需要先[订阅域事件](../guide/configuration.md#接受来自域的事件推送)。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `area` | `str` | 域 ID。 |
+| `channel` | `str` | 语音频道 ID。 |
+| `uid` | `str` | 分享者 UID。 |
+| `state` | `str` | `OPEN` 开始分享，`CLOSE` 停止分享。 |
+| `dimensions` | `str` | 分辨率，例如 `1080p`。停止分享时为空。 |
+| `framerate` | `str` | 帧率，例如 `60帧`。停止分享时为空。 |
+| `people_limit` | `int` | 观看人数上限。 |
+| `screen_type` | `str` | 分享者的档位，例如 `PRO`。 |
+
+```python
+@bot.on("voice.screen_share")
+async def on_screen_share(ctx, event):
+    if event.state == "OPEN":
+        print(event.uid, "开始分享", event.dimensions, event.framerate)
+```
+
+事件只在状态变化时下发。要查询当前谁在分享，用 `get_voice_channel_members()` 返回的 `screen_sharing_state`。
 
 ## `UserUpdateEvent`
 

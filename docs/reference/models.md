@@ -45,6 +45,7 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `top_time`             | `str`               | `topTime`            | 置顶时间。缺失、`None` 或数值 `0` 会归一为空字符串；服务端下发字符串 `"0"` 时会原样保留。 |
 | `is_mention_all`       | `bool`              | `isMentionAll`       | 是否艾特全体。                       |
 | `mention_list`         | `list[MentionInfo]` | `mentionList`        | mention 列表。                   |
+| `sticker_id` / `file_key` / `url` / `animated` | `str` / `str` / `str` / `bool` | `id` / `fileKey` / `url` / `animated` | 仅自定义表情消息（`message_type` 为 `STICKER`）有值，这类消息的 `text` 为空。历史消息接口把它们放在 `attachments` 中，SDK 会取到这里。 |
 | `style_tags`           | `list[Any]`         | `styleTags`          | 样式标签，例如 `IMPORTANT`。          |
 | `area_page`            | `str`               | `areaPage`           | 域翻页/分页相关字段，多数消息为空。     |
 | `area_count`           | `int`               | `areaCount`          | 域内某种计数，缺失时为 `0`。          |
@@ -127,6 +128,7 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 |---------------------|---------------------------------------------------|
 | `UserInfo`          | 用户基本信息（公开资料）。                                     |
 | `Profile`           | 用户完整资料，包含设置与隐私选项。                                 |
+| `PlayingState`      | 用户当前动态的展示类型、游戏文案与图标、游戏时间、音乐软件、歌名。 |
 | `UserLevelInfo`     | 用户等级信息。                                           |
 | `Friendship`        | 好友关系，字段：`uid`、`name`、`online`。                                       |
 | `FriendshipRequest` | 好友请求记录。                                           |

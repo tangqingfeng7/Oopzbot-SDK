@@ -27,6 +27,7 @@ class UserInfo(BaseModel):
 
     memberLevel: int = Field(default=0, alias="memberLevel")
 
+    is_robot: bool = Field(default=False, alias="isRobot")
     person_role: str = Field(default="", alias="personRole")
     person_type: str = Field(default="", alias="personType")
 
@@ -59,6 +60,7 @@ class UserInfo(BaseModel):
         normalized["memberLevel"] = int(normalized.get("memberLevel") or 0)
 
         normalized["online"] = coerce_bool(normalized.get("online"), default=False)
+        normalized["isRobot"] = coerce_bool(normalized.get("isRobot"), default=False)
 
         try:
             normalized["avatarFrameExpireTime"] = int(normalized.get("avatarFrameExpireTime") or 0)
@@ -76,6 +78,24 @@ class UserInfo(BaseModel):
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> "UserInfo":
+        return cls.model_validate(data)
+
+
+class PlayingState(BaseModel):
+    """个人资料中展示的游戏或音乐动态。"""
+
+    display_type: str = Field(default="", alias="displayType")
+    playing_state: str = Field(default="", alias="playingState")
+    playing_game_image: str = Field(default="", alias="playingGameImage")
+    playing_time: int = Field(default=0, alias="playingTime")
+    music_state: str = Field(default="", alias="musicState")
+    song_state: str = Field(default="", alias="songState")
+    display_playing_state: bool | None = Field(default=None, alias="displayPlayingState")
+
+    @classmethod
+    def from_api(cls, data: Mapping[str, Any]) -> "PlayingState":
+        if not isinstance(data, Mapping):
+            raise OopzApiError("invalid playing state payload: expected dict", payload=data)
         return cls.model_validate(data)
 
 
@@ -162,6 +182,34 @@ class Profile(BaseModel):
     wx_nickname: str = Field(default="", alias="wxNickname")
     wx_union_id: str = Field(default="", alias="wxUnionId")
 
+    age_str: str = Field(default="", alias="ageStr")
+    birthday: str = ""
+    birthday_str: str = Field(default="", alias="birthdayStr")
+    card_decoration_position: str = Field(default="", alias="cardDecorationPosition")
+    pid_tag_dynamic: str = Field(default="", alias="pidTagDynamic")
+    qq_nickname: str = Field(default="", alias="qqNickname")
+    qq_unionid: str = Field(default="", alias="qqUnionid")
+    recommend_room: str = Field(default="", alias="recommendRoom")
+    talk_room_avatar: str = Field(default="", alias="talkRoomAvatar")
+    talk_room_name: str = Field(default="", alias="talkRoomName")
+    yh_uname: str = Field(default="", alias="yhUname")
+    zodiac: str = ""
+    country_code: str = ""
+
+    age: int = 0
+    cp_card_status: int = Field(default=0, alias="cpCardStatus")
+    gender: int = 0
+    member_level: int = Field(default=0, alias="memberLevel")
+    member_point: int = Field(default=0, alias="memberPoint")
+    moment_count: int = Field(default=0, alias="momentCount")
+    pid_level: int = Field(default=0, alias="pidLevel")
+    talk_room_role: int = Field(default=0, alias="talkRoomRole")
+    wealth_level: int = Field(default=0, alias="wealthLevel")
+    yh_uid: int = Field(default=0, alias="yhUid")
+
+    is_robot: bool = Field(default=False, alias="isRobot")
+    show_cp_card: bool = Field(default=False, alias="showCpCard")
+
     @model_validator(mode="before")
     @classmethod
     def validate_and_normalize(cls, data: Any) -> Any:
@@ -178,6 +226,19 @@ class Profile(BaseModel):
             "pidTagWhite", "playingGameImage", "playingState", "recommendArea",
             "songState", "status", "uid", "userCommonId", "vipId", "wxNickname",
             "wxUnionId",
+            "ageStr",
+            "birthday",
+            "birthdayStr",
+            "cardDecorationPosition",
+            "pidTagDynamic",
+            "qqNickname",
+            "qqUnionid",
+            "recommendRoom",
+            "talkRoomAvatar",
+            "talkRoomName",
+            "yhUname",
+            "zodiac",
+            "country_code",
         )
         for key in str_fields:
             normalized[key] = str(normalized.get(key) or "")
@@ -199,6 +260,16 @@ class Profile(BaseModel):
             "pwdSetTime": 0,
             "userLevel": 0,
             "voiceDisable": 0,
+            "age": 0,
+            "cpCardStatus": 0,
+            "gender": 0,
+            "memberLevel": 0,
+            "memberPoint": 0,
+            "momentCount": 0,
+            "pidLevel": 0,
+            "talkRoomRole": 0,
+            "wealthLevel": 0,
+            "yhUid": 0,
         }
         for key, default in int_fields.items():
             try:
@@ -216,6 +287,8 @@ class Profile(BaseModel):
             "online",
             "stealth",
             "useBooster",
+            "isRobot",
+            "showCpCard",
         )
         for key in bool_fields:
             normalized[key] = coerce_bool(normalized.get(key), default=False)

@@ -12,7 +12,28 @@ config = OopzConfig.from_env(
 )
 ```
 
-登录方法详见[认证与凭据](../reference/auth.md)
+## 账号密码登录
+
+SDK 直接调用登录接口，用手机号和密码换取 `device_id`、`person_uid`、`jwt_token` 和 `private_key`，不需要浏览器：
+
+```python
+from oopz_sdk import OopzConfig
+
+config = OopzConfig()
+config.login(phone="手机号", password="密码")
+```
+
+也可以把账号密码放进环境变量 `OOPZ_LOGIN_PHONE` 和 `OOPZ_LOGIN_PASSWORD`，避免写进代码：
+
+```python
+config = OopzConfig.from_env()
+```
+
+在异步函数中使用 `await config.login_async(...)` 或 `await OopzConfig.from_env_async()`。
+
+需要用命令行提取凭据，或遇到验证码需要浏览器登录时，见 [账号密码登录提取凭据](../recipes/password-login.md)。
+
+完整的登录方式见[认证与凭据](../reference/auth.md)。
 
 ## 接受来自域的事件推送
 
@@ -51,47 +72,6 @@ async def ready(ctx):
 这个功能会在机器人启动后自动查询已加入的域，并订阅这些域的事件推送。这样当有用户进入退出房间、域设置更改等事件时，机器人就能及时收到通知。
 
 
-## 通过账号密码自动提取凭证
-
-SDK 内置了一个基于 OOPZ Web 登录页的提取工具，会自动登录并从登录接口、请求头、WebSocket 鉴权消息和 Web Crypto 私钥钩子中提取 `device_id`、`person_uid`、`jwt_token` 和 `private_key`。
-
-首次使用前需要安装 Chromium：
-
-```bash
-python -m playwright install chromium
-```
-
-命令行方式：
-
-```powershell
-$env:OOPZ_LOGIN_PHONE = "你的 OOPZ 登录账号"
-python -m oopz_sdk.cli.password_login --phone $env:OOPZ_LOGIN_PHONE --print-env powershell
-```
-
-如果登录过程需要人工验证，可以显示浏览器窗口：
-
-```powershell
-python -m oopz_sdk.cli.password_login --phone $env:OOPZ_LOGIN_PHONE --headful --print-env powershell
-```
-
-命令会安全询问密码，并在成功后输出可设置 `OOPZ_DEVICE_ID`、`OOPZ_PERSON_UID`、`OOPZ_JWT_TOKEN`、`OOPZ_PRIVATE_KEY` 的环境变量命令。把这些命令只复制到本地 shell 执行，不要提交到仓库。
-
-在代码中直接登录并创建配置：
-
-```python
-import asyncio
-
-from oopz_sdk import OopzConfig
-
-
-async def main():
-    config = await OopzConfig.from_env_async()
-    print(config.person_uid)
-
-
-asyncio.run(main())
-```
-
 以下设置一般不需要修改，除非你有特殊需求，例如使用代理或调整重试策略。
 
 ## 网关与请求配置
@@ -101,7 +81,7 @@ asyncio.run(main())
 |---------------|---------------------------|----------------------|
 | `base_url`    | `https://gateway.oopz.cn` | Oopz的HTTP API 地址。    |
 | `ws_url`      | 空，构造时自动配对             | 按 `base_url` 选择官方 WebSocket 网关；显式地址优先。 |
-| `app_version` | `69514`                   | 客户端版本标识。             |
+| `app_version` | `91628`                   | 客户端版本标识。             |
 | `channel`     | `Web`                     | 客户端渠道。               |
 | `platform`    | `windows`                 | 平台标识。                |
 | `web`         | `True`                    | 是否按 Web 客户端行为发送。     |
@@ -148,6 +128,7 @@ SDK 不会在请求失败时自动探测或轮换备用网关。`base_url` 会�
 | `https://gateway1.oopz.cn` | `wss://ws1.oopz.cn` |
 | `https://gateway2.oopz.cn` | `wss://ws2.oopz.cn` |
 | `https://gateway-web1.oopz.cn` | `wss://ws-web1.oopz.cn` |
+| `https://gateway-n.oopz.cn` | `wss://ws-n.oopz.cn` |
 
 自定义 HTTP 网关不会被猜测为新的 WebSocket 域名，未指定 `ws_url` 时使用主线路。
 备用线路的可用性取决于实际网络；切换成功不能证明 HTTP 凭据有效。
@@ -235,11 +216,11 @@ config = OopzConfig(
 
 | 字段                              | 默认值                 | 说明                  |
 |---------------------------------|---------------------|---------------------|
+| `voice_backend`                 | `native`            | `native` 直接接入 Agora，不需要浏览器；`browser` 使用 Playwright，需要[额外安装](installation.md#可选浏览器功能)。 |
 | `agora_app_id`                  | SDK 内置值             | Agora App ID。       |
-| `agora_init_timeout`            | `1800`              | 语音后端初始化超时。          |
-| `voice_backend`                 | `browser`           | 当前实现使用浏览器后端。        |
-| `voice_browser_headless`        | `True`              | 是否无头运行浏览器。          |
-| `voice_browser_executable_path` | `""`                | 自定义 Chromium 路径。    |
+| `agora_init_timeout`            | `1800`              | 浏览器后端的初始化超时（秒）。     |
+| `voice_browser_headless`        | `True`              | 浏览器后端是否无头运行。        |
+| `voice_browser_executable_path` | `""`                | 浏览器后端使用的 Chromium 路径。 |
 | `voice_agora_sdk_url`           | Agora 官方 JS SDK URL | 浏览器后端加载的 Agora SDK。 |
 
 ## OneBot 配置

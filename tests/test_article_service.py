@@ -890,7 +890,7 @@ def test_create_comment_rejects_invalid_list_items(kwargs: dict[str, Any], error
 @pytest.mark.parametrize(
     ("media_type", "file_ext", "expected_type", "expected_content_type"),
     [
-        (None, "png", "PNG", "image/png"),
+        (None, "webp", "WEBP", "image/png"),
         ("webp", "png", "WEBP", "image/webp"),
         ("JPG", "png", "JPG", "image/jpeg"),
     ],

@@ -177,12 +177,13 @@ for area in areas:
     | `code` | `str` | "" |   |
     | `name` | `str` | "" | 域名称 |
     | `avatar` | `str` | "" | 域头像的url |
-    | `banner` | `str` | "" | 域横幅的url |
-    | `level` | `int` | 0 | 域等级 |
+    | `banner` | `str` | "" | 域横幅的url，当前接口不返回，固定为空 |
+    | `level` | `int` | 0 | 域等级，对应 `areaLevel` |
+    | `item_type` | `str` | "AREA" | 条目类型，SDK 只返回 `AREA` |
     | `owner` | `str` | "" | 域主 UID |
     | `group_id` | `str` | "" |  |
     | `group_name` | `str` | "" | |
-    | `subscript` | `int` | 0 |  |
+    | `subscript` | `int` | 0 | 当前接口不返回，固定为 0 |
 
 ---
 
@@ -418,8 +419,8 @@ print([role.role_id for role in detail.roles])
 
     | 字段 | 类型 | 默认值 | 说明 |
     | --- | --- | --- | --- |
-    | `disable_text_to` | `Any` | `None` | 禁言到期时间。 |
-    | `disable_voice_to` | `Any` | `None` | 禁麦到期时间。 |
+    | `disable_text_to` | `str \| None` | `None` | 禁言到期的毫秒时间戳，未禁言时为 `None`。 |
+    | `disable_voice_to` | `str \| None` | `None` | 禁麦到期的毫秒时间戳，未禁麦时为 `None`。 |
     | `higher_uid` | `str` | `""` | 上级用户 UID（域内层级关系字段）。 |
     | `roles` | `list[RoleInfo]` | `[]` | 用户当前拥有的身份组信息列表。 |
     | `now` | `int` | `0` | 服务端时间戳。 |
