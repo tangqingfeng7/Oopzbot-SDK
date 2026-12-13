@@ -18,7 +18,7 @@
 - 新增消息置顶事件 `30`，分发为 `message.top`。
 - 新增屏幕分享事件 `33`，分发为 `voice.screen_share`。
 - 新增帖子事件：审核结果 `103`（`article.audit`）、互动通知 `104`（`article.interaction`）、状态变化 `105`（`article.status`）。
-- 撤回表情回应时发送 `WITHDRAWN`，与网页端一致；此前发送的是 `WITHDRAW`。
+- 修复撤回表情回应不生效：现与网页端一致发送 `WITHDRAWN`。此前发送的是 `WITHDRAW`，实测频道消息会返回成功，但表情仍然保留。自行拼接请求的代码也需要改用新值。
 - 使用 `Mention`、`MentionAll` 片段发送消息时自动填写 `mentionList`、`isMentionAll`；此前两者为空。
 - 修复 OneBot v11 私聊和 v12 发送艾特消息时抛出 `TypeError`，v11 群消息补传艾特列表。
 - 修复 OneBot v11、v12 中对方撤回私信的通知与原消息 `message_id` 不一致。
