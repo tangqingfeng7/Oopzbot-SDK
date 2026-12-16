@@ -1,6 +1,25 @@
 # 发送图片
 
-推荐使用 `Image.from_file()`。SDK 会自动读取图片尺寸、上传图片并构造消息内容。
+## 把图片放在两段文字之间
+
+准备好 `cover.png`，在消息回调里创建一条带封面的点歌回复。
+
+```python
+from oopz_sdk import RichText
+
+@bot.on_message
+async def on_song(message, ctx):
+    if message.plain_text.strip() == "当前曲目":
+        reply = RichText("正在播放 ").bold("晴天")
+        reply.image("cover.png").italic("周杰伦").text(" · 04:29")
+        await ctx.reply(*reply)
+```
+
+再次发送已上传的图片时，直接把带有宽高的 `ImageAttachment` 传给 `.image()`。更多示例见[富文本和图文混排](../guide/messaging.md#富文本和图文混排)。
+
+## 使用图片消息段
+
+使用 `Image.from_file()` 时，SDK 会自动读取图片尺寸、上传图片并构造消息内容。
 
 ```python
 import asyncio

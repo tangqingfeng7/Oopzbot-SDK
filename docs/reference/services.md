@@ -24,7 +24,7 @@ bot.voice
 
 | 属性 | 类 | 主要能力 |
 | --- | --- | --- |
-| `messages` | `Message` | 频道消息、私信、撤回、置顶、历史消息。 |
+| `messages` | `Message` | 频道消息、私信、[富文本和图文混排](../guide/messaging.md#富文本和图文混排)、撤回、置顶、历史消息。 |
 | `media` | `Media` | 文件上传。 |
 | `areas` | `AreaService` | 域信息、域成员、域频道、域身份组。 |
 | `channels` | `Channel` | 频道设置、创建、修改、删除、进入频道、语音成员。 |

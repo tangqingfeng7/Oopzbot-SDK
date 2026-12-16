@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布
+
+- 新增 `RichText`，可组合粗体、斜体、删除线、下划线、图片和成员提醒。用 `send_message(*msg, ...)` 或 `ctx.reply(*msg)` 发送。
+
 ## 0.18.0
 
 ### 新增

@@ -2,18 +2,21 @@
 
 import json
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock
 
-from oopz_sdk import OopzBot
+from PIL import Image as PillowImage
+
+from oopz_sdk import ImageAttachment, OopzBot, RichText
 from oopz_sdk.adapters.onebot.v11.adapter import OneBotV11Adapter
 from oopz_sdk.adapters.onebot.v11.types import make_user_source
 from oopz_sdk.adapters.onebot.v12.adapter import OneBotV12Adapter
-from oopz_sdk.events.parser import EventParser
-from oopz_sdk.models import Message, UserInfo
+from oopz_sdk.events import EventContext, EventParser
+from oopz_sdk.models import Message, MessageEvent, UploadedFileResult, UserInfo
 from oopz_sdk.models.message import MentionInfo
-from oopz_sdk.models.segment import Mention, MentionAll
+from oopz_sdk.models.segment import Image, Mention, MentionAll, Text
 from oopz_sdk.testing.factories import make_config
 from oopz_sdk.transport.http import HttpResponse
 
@@ -38,6 +41,88 @@ class MessageActionsTest(IsolatedAsyncioTestCase):
 
     def last_body(self) -> dict:
         return self.bot.messages.transport.request.await_args.kwargs["body"]
+
+    async def test_rich_text_keeps_styles_and_image_order(self) -> None:
+        cover = ImageAttachment.from_manually(
+            file_key="/cover.png", url="https://example.test/cover.png", width=360, height=90,
+        )
+        text = (
+            RichText("点播了 ").bold("晴天").image(cover)
+            .italic("周杰伦").text(" · 04:29").newline()
+            .strikethrough("已排队").text(" ").underline("正在播放")
+        )
+        expected = "点播了 **晴天**\n![IMAGEw360h90](/cover.png)\n*周杰伦* · 04:29\n~~已排队~~ <u>正在播放<u>"
+        for version in ("v1", "v2"):
+            await self.bot.messages.send_message(*text, area="a", channel="c", version=version)
+            body = self.last_body()
+            payload = body["message"] if version == "v2" else body
+            assert payload["text"] == payload["content"] == expected
+            assert payload["attachments"] == [cover.to_payload()]
+            assert payload["styleTags"] == []
+            received = Message.from_api(payload)
+            assert isinstance(received.segments[1], Image)
+            assert received.segments[1].file_key == cover.file_key
+
+    async def test_rich_text_uploads_only_local_images_and_preserves_line_breaks(self) -> None:
+        data = BytesIO()
+        PillowImage.new("RGB", (12, 8)).save(data, format="PNG")
+        uploaded = UploadedFileResult.from_manually(
+            file_key="/a.png", url="https://example.test/a.png", file_type="IMAGE", display_name="a.png",
+        )
+        self.bot.media.upload_bytes = AsyncMock(return_value=uploaded)
+        second = Image.from_uploaded(file_key="/b.png", url="https://example.test/b.png", width=5, height=4)
+        text = RichText("图集\n").image(data.getvalue()).image(second).text("结束")
+        await self.bot.messages.send_message(*text, area="a", channel="c")
+        self.bot.media.upload_bytes.assert_awaited_once()
+        payload = self.last_body()["message"]
+        assert payload["text"] == "图集\n![IMAGEw12h8](/a.png)\n![IMAGEw5h4](/b.png)\n结束"
+        assert [item["fileKey"] for item in payload["attachments"]] == ["/a.png", "/b.png"]
+
+    async def test_image_after_string_and_artist_with_literal_asterisk(self) -> None:
+        cover = Image.from_uploaded(file_key="/a.png", url="https://example.test/a.png", width=8, height=4)
+        detail = RichText("歌曲").image(cover).italic("DECO*27")
+        await self.bot.messages.send_message(*detail, area="a", channel="c")
+        payload = self.last_body()["message"]
+        assert payload["text"] == "歌曲\n![IMAGEw8h4](/a.png)\nDECO*27"
+        assert Message.from_api(payload).plain_text == "歌曲\nDECO*27"
+
+    def test_rich_text_expands_to_standard_text_segments(self) -> None:
+        text = RichText().italic("DECO*27").newline().italic("周杰伦\n\n林俊杰")
+        assert list(text) == [
+            Text("DECO*27"), Text("\n"), Text("*周杰伦*\n\n*林俊杰*", plain_text="周杰伦\n\n林俊杰"),
+        ]
+
+    async def test_rich_text_mixes_with_mentions_in_context_send_and_reply(self) -> None:
+        event = MessageEvent(
+            event_name="message.private", event_type=7, is_private=True,
+            message=Message(person="u1", channel="session", messageId="original"),
+        )
+        ctx = EventContext(self.bot, self.bot.config, event)
+        reply = RichText().underline("帮助")
+        await ctx.reply("查看", *reply)
+        payload = self.last_body()["message"]
+        assert payload["text"] == "查看<u>帮助<u>"
+        assert payload["target"] == "u1" and payload["channel"] == "session"
+        assert payload["referenceMessageId"] == "original"
+
+        ctx.event = MessageEvent(
+            event_name="message", event_type=5, message=Message(area="a", channel="c", messageId="original"),
+        )
+        welcome = RichText().mention("u1").bold("欢迎").mention_all()
+        await ctx.send(*welcome, Mention("u1"))
+        payload = self.last_body()["message"]
+        assert payload["mentionList"] == MENTION_U1
+        assert payload["isMentionAll"] is True
+        assert payload["referenceMessageId"] is None
+
+    async def test_manual_attachments_require_string_content(self) -> None:
+        image = ImageAttachment.from_manually(file_key="/a.png", url="https://example.test/a.png", width=2, height=3)
+        raw = "标题\n![IMAGEw2h3](/a.png)\n"
+        await self.bot.messages.send_message(raw, attachments=[image], area="a", channel="c")
+        payload = self.last_body()["message"]
+        assert payload["text"] == raw and payload["attachments"] == [image.to_payload()]
+        with self.assertRaisesRegex(ValueError, "Manual attachments"):
+            await self.bot.messages.send_message(*RichText().image(image), attachments=[image], area="a", channel="c")
 
     async def test_mention_segments_fill_mention_fields(self) -> None:
         await self.bot.messages.send_message(Mention("u1"), "hi", Mention("u1"), area="a", channel="c")

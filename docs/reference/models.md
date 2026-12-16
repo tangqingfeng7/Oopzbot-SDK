@@ -63,7 +63,24 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 `Message` 还提供两个 cached property：
 
 - `message.segments` —— 把 `text` / `attachments` / `mention_list` 解析成 `Segment` 列表，方便结构化处理。
-- `message.plain_text` —— 把所有 `Text` segment 拼起来的纯文本。
+- `message.plain_text` 拼接文字片段，去掉粗体、斜体和删除线等标记，保留成对的 `<u>`。读取原始标记用 `message.text` 或 `message.content`。
+
+## RichText
+
+从 `oopz_sdk` 导入 `RichText`。每次调用都会修改当前对象并返回它。用 `*msg` 展开 `msg.segments` 中的消息段，例如 `await ctx.send(*msg)`。参见[富文本和图文混排](../guide/messaging.md#富文本和图文混排)。
+
+| 用法 | 效果 |
+| --- | --- |
+| `RichText()`、`RichText("开头")` | 创建空消息或写入开头的文字 |
+| `.text("正文")`、`.newline()` | 追加文字或换行 |
+| `.bold("标题")` | 粗体，发送为 `**标题**` |
+| `.italic("歌手")` | 斜体，发送为 `*歌手*` |
+| `.strikethrough("旧时间")` | 删除线，发送为 `~~旧时间~~` |
+| `.underline("规则")` | 下划线，发送为 `<u>规则<u>`，两端都是 `<u>` |
+| `.image(source)` | 插入一行图片，接受图片文件输入、`Image` 或 `ImageAttachment` |
+| `.mention(user_id)`、`.mention_all()` | 提醒指定用户或全体成员 |
+
+如果文字本身带有该样式的标记，SDK 会保留原文。例如 `.italic("DECO*27")` 直接写入 `DECO*27`，避免把歌手名中的星号当作斜体结束符。
 
 ## Segment 模型
 

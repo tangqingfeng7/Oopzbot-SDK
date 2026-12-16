@@ -57,6 +57,7 @@ from .models import (
     OperationResult,
     VoiceChannelMembersResult,
 )
+from .rich_text import RichText
 from .services.area import AreaService
 from .services.article import Article
 from .services.channel import Channel
@@ -115,6 +116,7 @@ __all__ = [
     "OopzPasswordLoginError",
     "ProxyConfig",
     "RetryConfig",
+    "RichText",
     "Signer",
     "Voice",
     "VoiceChannelMembersResult",

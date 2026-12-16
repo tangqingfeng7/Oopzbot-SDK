@@ -52,10 +52,10 @@ print(result.message_id)
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
-    | `*texts` | `str \| Segment` | 是 | - | 文本或 Segment 列表。多个参数会被合并为一条消息 |
+    | `*texts` | `str \| Segment` | 是 | - | 按顺序合并为一条消息。用 `*msg` 展开 [RichText](../guide/messaging.md#富文本和图文混排) |
     | `area` | `str` | 是 | - | 域 ID，不能为空 |
     | `channel` | `str` | 是 | - | 频道 ID，不能为空 |
-    | `attachments` | `list \| None` | 否 | `None` | 手动附件列表；不能与 Segment 方式混用 |
+    | `attachments` | `list[Attachment] \| None` | 否 | `None` | 仅在正文全部使用字符串时手动传入 |
     | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表，`Mention` 片段会自动加入 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体，使用 `MentionAll` 片段时自动为 `True` |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签，例如 `IMPORTANT` |
@@ -93,7 +93,7 @@ print(result.message_id)
 
 === "说明"
 
-    `send_message()` 会先把 `str` 或 `Segment` 统一处理成 Oopz 消息内容。
+    `send_message()` 会把字符串和消息段合并成一条消息，自动收集图片附件和提醒对象。文字样式写入正文，`style_tags` 控制整条消息的公告样式。
 
     如果传入的是普通字符串：
 
@@ -130,10 +130,10 @@ print(result.message_id)
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
-    | `*texts` | `str \| Segment` | 是 | - | 文本或 Segment 列表。 |
+    | `*texts` | `str \| Segment` | 是 | - | 按顺序合并为一条私信。用 `*msg` 展开 [RichText](../guide/messaging.md#富文本和图文混排) |
     | `target` | `str` | 是 | - | 目标用户 UID，不能为空。 |
     | `channel` | `str \| None` | 否 | `None` | 私信会话 ID；不传时自动调用 `open_private_session()`。 |
-    | `attachments` | `list \| None` | 否 | `None` | 手动附件列表；不能与 Segment 方式混用。 |
+    | `attachments` | `list[Attachment] \| None` | 否 | `None` | 仅在正文全部使用字符串时手动传入 |
     | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表，`Mention` 片段会自动加入。 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体。 |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签。 |
