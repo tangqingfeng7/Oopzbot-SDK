@@ -343,6 +343,21 @@ class ChannelUpdateEvent(Event):
         return normalized
 
 
+class VoiceDisconnectedEvent(BaseModel):
+    """本账号已被移出频道或原生语音连接已终止。"""
+
+    area: str
+    channel: str
+
+
+class VoicePlayEndEvent(BaseModel):
+    """原生语音播放自然结束，duration 单位为秒。"""
+
+    area: str
+    channel: str
+    duration: float
+
+
 class VoiceChannelPresenceEvent(Event):
     model_config = ConfigDict(coerce_numbers_to_str=True)
 

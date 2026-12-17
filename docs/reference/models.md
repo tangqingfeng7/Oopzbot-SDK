@@ -122,6 +122,8 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | `ChannelType`               | `oopz_sdk.models.ChannelType` | 枚举：`TEXT` / `VOICE` / `AUDIO` / `ARTICLE`（`AUDIO` 是历史协议中语音类型的别名，`ARTICLE` 为帖子频道）。 |
 | `CreateChannelResult`       | `oopz_sdk.models.CreateChannelResult` | 创建频道结果，含新频道 ID 和默认设置。 |
 | `ChannelSign`               | `oopz_sdk.models.ChannelSign` | 进入频道或语音频道时返回的 sign 信息（`agora_sign`、`room_id` 等）。 |
+| `VoiceDisconnectedEvent` | `oopz_sdk.models.VoiceDisconnectedEvent` | 本账号被移出或切换频道，或原生语音连接终止，含原来的 `area` 和 `channel`。 |
+| `VoicePlayEndEvent` | `oopz_sdk.models.VoicePlayEndEvent` | 原生语音播放结束，含 `area`、`channel` 和时长 `duration`（秒）。 |
 | `VoiceChannelMemberInfo`    | `oopz_sdk.models.channel.VoiceChannelMemberInfo` | 单个语音频道成员信息。 |
 | `VoiceChannelMembersResult` | `oopz_sdk.models.VoiceChannelMembersResult` | 语音频道成员集合，按 `channel_id` 索引到成员列表。 |
 

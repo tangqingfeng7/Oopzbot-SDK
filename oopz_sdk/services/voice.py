@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+import mimetypes
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any, Coroutine
 
 from oopz_sdk import models
+from oopz_sdk.exceptions import OopzApiError, OopzAuthError, OopzConnectionError
+from oopz_sdk.models.event import VoiceChannelPresenceEvent
 from oopz_sdk.services import BaseService
-from oopz_sdk.transport.voice_browser import BrowserVoiceTransport
+from oopz_sdk.transport.voice_browser import BrowserVoiceTransport, download_audio
 from oopz_sdk.transport.voice_native import NativeVoiceTransport
 
 logger = logging.getLogger(__name__)
+
+# wait_for 和 gather 可能用子任务执行换房，保留发起操作的播完回调。
+_play_end_task: ContextVar[asyncio.Task | None] = ContextVar("oopz_play_end_task", default=None)
 
 
 def create_voice_backend(config) -> NativeVoiceTransport | BrowserVoiceTransport:
@@ -24,52 +32,34 @@ def create_voice_backend(config) -> NativeVoiceTransport | BrowserVoiceTransport
 
 
 class Voice(BaseService):
-    """High-level voice orchestration service.
-
-    Responsibilities:
-    - call Oopz `enter_channel(..., channel_type="VOICE")` to obtain `ChannelSign`
-    - join/publish via the configured backend (`native` or `browser`)
-    - periodically re-send the identity bridge payload used by Oopzbot
-    """
+    """管理语音频道、播放和当前房间的后台任务。"""
 
     def __init__(self, owner, config, transport, signer, cache):
         super().__init__(owner, config, transport, signer, cache)
         self.backend = create_voice_backend(config)
+        self._backend_lock = asyncio.Lock()
         self._current_sign: models.ChannelSign | None = None
         self._current_area: str | None = None
         self._current_channel: str | None = None
-        self._current_uid: str | None = None
-        self._identity_task: asyncio.Task | None = None
-
+        self._joining: asyncio.Task[models.ChannelSign] | None = None
+        self._join_generation = 0
+        self._entering: tuple[str, str] | None = None
+        self._departed: tuple[str, str] | None = None
+        self._preparing: asyncio.Task | None = None
+        self._room_tasks: set[asyncio.Task] = set()
+        self._playing_duration: float | None = None
+        self._pending_plays: list[object] = []
 
     @property
     def current_sign(self) -> models.ChannelSign | None:
         return self._current_sign
 
-    async def _cleanup_failed_join(self, area: str, channel: str) -> None:
-        """
-        `enter_channel` 成功后若语音后端/Agora 未就绪或加入失败，服务端可能仍认为在语音房；
-        尽力退出 Agora 并调用服务端 `leave_voice_channel`，避免残留状态。
-        """
-        try:
-            await self.backend.leave()
-        except Exception:
-            logger.debug("backend.leave after failed Voice.join", exc_info=True)
-        try:
-            await self._bot.channels.leave_voice_channel(
-                channel=channel,
-                area=area,
-                target=self._config.person_uid,
-            )
-        except Exception:
-            logger.debug("leave_voice_channel after failed Voice.join", exc_info=True)
-
     async def start(self) -> None:
         await self.backend.start()
 
     async def close(self) -> None:
-        await self._stop_identity_heartbeat()
-        await self.backend.close()
+        self._cancel_join()
+        await self._leave_room(close=True)
 
     async def join(
         self,
@@ -80,9 +70,48 @@ class Voice(BaseService):
         from_channel: str = "",
         rtc_uid: str | int | None = None,
     ) -> models.ChannelSign:
+        if self._bot.is_stopping():
+            raise OopzConnectionError("bot is stopping")
+        if self._cancel_join():
+            generation = self._join_generation
+            await self._leave_room()
+            # 清理期间可能又入房或退房，即使新任务已经结束也不能恢复旧请求。
+            if generation != self._join_generation:
+                raise OopzConnectionError("left voice channel during join")
+        joining = self._joining = asyncio.create_task(
+            self._join(area, channel, from_area, from_channel, rtc_uid)
+        )
+        try:
+            return await joining
+        except BaseException as exc:
+            if self._joining is not joining:
+                # 新请求已接管房间，旧请求只转换由退房或换房触发的取消。
+                if isinstance(exc, asyncio.CancelledError):
+                    raise OopzConnectionError("left voice channel during join") from exc
+                raise
+            self._joining = None
+            self._entering = None
+            try:
+                if self._departed:
+                    # 入房请求失败，原频道的连接也已断开。
+                    await self._disconnect(*self._departed)
+                elif self._current_channel and self._current_sign is None:
+                    # Oopz 确认入房后，连接失败或调用方取消都要退出频道。
+                    await self._leave_room()
+            except Exception:
+                logger.warning("leave after failed Voice.join", exc_info=True)
+            raise
+        finally:
+            if self._joining is joining:
+                self._joining = None
+
+    async def _join(
+        self, area: str, channel: str, from_area: str, from_channel: str, rtc_uid: str | int | None,
+    ) -> models.ChannelSign:
         if rtc_uid is None:
             rtc_uid = (await self._bot.person.get_self_detail()).pid
         rtc_uid = str(rtc_uid)
+        self._entering = (area, channel)
         sign = await self._bot.channels.enter_channel(
             channel=channel,
             area=area,
@@ -91,85 +120,285 @@ class Voice(BaseService):
             from_area=from_area,
             pid=rtc_uid,
         )
-        if not sign.rtc_token or not sign.rtc_channel_name:
-            await self._cleanup_failed_join(area, channel)
-            raise RuntimeError("enter_channel returned no supplierSign/roomId")
-
-        try:
-            ok = await self.backend.join(
-                app_id=self._config.agora_app_id,
-                token=sign.rtc_token,
-                room_id=sign.rtc_channel_name,
-                uid=rtc_uid,
-                oopz_uid=self._config.person_uid
-            )
-        except Exception:
-            await self._cleanup_failed_join(area, channel)
-            raise
-
-        if not ok:
-            await self._cleanup_failed_join(area, channel)
-            raise RuntimeError("failed to join Agora room")
-
+        self._entering = None
+        await self._set_room(area, channel)
+        # 新房间的心跳和监听任务独立于换房回调。
+        _play_end_task.set(None)
+        # 后端关闭会终止语音线程，新房间要等旧线程退出后才能连接。
+        async with self._backend_lock:
+            await self._connect(sign, rtc_uid)
         self._current_sign = sign
-        self._current_area = area
-        self._current_channel = channel
-        self._current_uid = rtc_uid
-
-        try:
-            # 首次发送身份绑定：后端没有可用的 Agora 信令连接时 send_identity 返回 False。
-            # 这种情况下机器人虽然进了 Agora 房间，但服务端/其他客户端没法把 Oopz
-            # UID 与 Agora UID 对齐，必须视为加入失败、完整回滚；心跳循环里的后续
-            # 失败（_send_identity_once）可以容忍，记录 debug 日志即可。
-            sent = await self._send_identity_once()
-            if not sent:
-                raise RuntimeError(
-                    "voice identity bridge not ready: Agora signaling is not connected"
-                )
-            await self._start_identity_heartbeat()
-        except Exception:
-            try:
-                await self.leave()
-            except Exception:
-                logger.debug("leave after post-join failure in Voice.join", exc_info=True)
-            raise
+        heartbeat = asyncio.create_task(self._identity_heartbeat(rtc_uid), name="oopz_voice_identity_heartbeat")
+        self._room_tasks.add(heartbeat)
+        if self._config.voice_backend == "native":
+            watch = asyncio.create_task(self._watch_native(area, channel), name="oopz_voice_watch_native")
+            self._room_tasks.add(watch)
         return sign
 
+    async def _connect(self, sign: models.ChannelSign, rtc_uid: str) -> None:
+        if not sign.rtc_token or not sign.rtc_channel_name:
+            raise RuntimeError("enter_channel returned no supplierSign/roomId")
+        ok = await self.backend.join(
+            app_id=self._config.agora_app_id,
+            token=sign.rtc_token,
+            room_id=sign.rtc_channel_name,
+            uid=rtc_uid,
+            oopz_uid=self._config.person_uid,
+        )
+        if not ok:
+            raise RuntimeError("failed to join Agora room")
+        if not await self.backend.send_identity(self._config.person_uid, rtc_uid):
+            raise RuntimeError("voice identity bridge not ready: Agora signaling is not connected")
+
+    def _cancel_join(self) -> bool:
+        """使等待退房的请求失效，返回是否取消了正在执行的入房任务。"""
+        self._join_generation += 1
+        if self._joining is None:
+            return False
+        self._joining.cancel()
+        self._joining = None
+        self._entering = None
+        return True
+
+    async def _set_room(self, area: str | None = None, channel: str | None = None) -> None:
+        self._reset_playback()
+        # 等待旧回调退出前先切换频道，期间收到的移出通知仍能中断新连接。
+        self._departed = None
+        self._current_sign = None
+        self._current_area, self._current_channel = area, channel
+        tasks, self._room_tasks = self._room_tasks, set()
+        caller = _play_end_task.get()
+        if caller is not None and caller in tasks:
+            # 回调可以先退房再入房，直到回调返回前，外部切换仍应能取消它。
+            tasks.remove(caller)
+            self._room_tasks.add(caller)
+        tasks.discard(asyncio.current_task())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def leave(self) -> None:
-        await self._stop_identity_heartbeat()
-        try:
-            await self.backend.leave()
-        finally:
-            if self._current_area and self._current_channel:
+        self._cancel_join()
+        await self._leave_room()
+
+    async def _leave_room(self, *, close: bool = False) -> None:
+        area, channel = self._current_area, self._current_channel
+        must_leave = area and channel and not self._departed
+        if must_leave and self._current_sign is not None and self._config.voice_backend == "native":
+            # 在下一次轮询前停机时，已断开的连接也可能被其他设备接管。
+            must_leave = await self.backend.get_state() != "idle"
+        first_error = None
+        for step in (self._set_room(), self._release_backend(close)):
+            try:
+                await step
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+                else:
+                    logger.exception("释放语音后端失败")
+
+        if must_leave and (area, channel) == self._entering:
+            # 沿用原有的 Oopz 入房状态，重进失败时由 join() 退房。
+            if self._current_channel is None:
+                self._current_area, self._current_channel = area, channel
+        elif must_leave and (area, channel) != (self._current_area, self._current_channel):
+            try:
+                result = await self._bot.channels.leave_voice_channel(
+                    channel=channel, area=area, target=self._config.person_uid,
+                )
+                if not result.ok:
+                    raise OopzApiError(result.message or "failed to leave voice channel")
+            except Exception:
+                if first_error is None:
+                    raise
+                logger.exception("退出 Oopz 语音频道失败")
+        if first_error is not None:
+            raise first_error
+
+    async def _release_backend(self, close: bool) -> None:
+        async with self._backend_lock:
+            if self._current_channel is not None:
+                return
+            # 取消调用方时仍要等后端释放音轨和连接，再让下一次入房使用后端。
+            cleanup = asyncio.create_task(self.backend.close() if close else self.backend.leave())
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
                 try:
-                    await self._bot.channels.leave_voice_channel(
-                        channel=self._current_channel,
-                        area=self._current_area,
-                        target=self._config.person_uid,
-                    )
+                    await cleanup
                 except Exception:
-                    logger.debug("leave_voice_channel failed", exc_info=True)
-            self._current_sign = None
-            self._current_area = None
-            self._current_channel = None
-            self._current_uid = None
+                    logger.exception("取消退房后释放语音后端失败")
+                raise
+
+    async def _handle_presence(self, event: VoiceChannelPresenceEvent) -> None:
+        if self._config.person_uid not in event.persons:
+            return
+        area, channel = event.area, event.channel
+        current = (self._current_area, self._current_channel)
+        if event.event_name == "voice.enter":
+            if (area, channel) == current:
+                return
+            area, channel = event.from_area or event.area, event.from_channel
+        if (area, channel) == self._entering:
+            # 已从目标频道移出，即使入房响应还在路上也不能开始推流。
+            self._cancel_join()
+        elif (area, channel) != current:
+            return
+        elif self._entering and (
+            event.event_name == "voice.leave" or (event.area, event.channel) == self._entering
+        ):
+            # 主动换房时，离开旧频道的推送可能先于 enter_channel 的响应。
+            self._departed = (area, channel)
+            return
+        elif self._current_sign is None:
+            self._cancel_join()
+        await self._disconnect(area, channel)
+
+    async def _disconnect(self, area: str, channel: str) -> None:
+        # Oopz 已将本账号移出频道，Agora 的连接可能仍在推流。
+        self._departed = (area, channel)
+        try:
+            await self._leave_room()
+        finally:
+            await self._notify_disconnected(area, channel)
+
+    async def _notify_disconnected(self, area: str, channel: str) -> None:
+        # 等旧回调退出时可能已经重新入房，旧连接的通知不能打断新连接。
+        if self._current_channel is not None:
+            return
+        if self._joining is not None:
+            self._departed = (area, channel)
+            return
+        event = models.VoiceDisconnectedEvent(area=area, channel=channel)
+        await self._bot.dispatcher.dispatch(
+            "voice.disconnected", event, self._bot._make_context(event=event),
+        )
+
+    def _cancel_preparation(self) -> None:
+        if self._preparing is not None:
+            self._preparing.cancel()
+            self._preparing = None
+
+    def _reset_playback(self) -> None:
+        self._cancel_preparation()
+        self._pending_plays.clear()
+        self._playing_duration = None
 
     async def play_url(self, url: str) -> dict[str, Any]:
         if not url.strip():
             raise ValueError("url cannot be empty")
-        return await self.backend.play_url(url)
+        if self._config.voice_backend == "browser":
+            return await self._prepare_play(self.backend.play_url(url), in_browser=True)
+        return await self._prepare_play(download_audio(url, self._config.proxy))
+
+    async def _prepare_play(
+        self, request: Coroutine[Any, Any, tuple[bytes, str] | dict[str, Any]], *, in_browser: bool = False,
+    ) -> dict[str, Any]:
+        # 原生下载和浏览器读文件、绑定身份期间都可能停播或换房。
+        self._cancel_preparation()
+        pending = self._preparing = asyncio.create_task(request)
+        try:
+            await asyncio.gather(pending, return_exceptions=True)
+            if self._preparing is not pending:
+                return {"ok": False, "error": "superseded"}
+            result = pending.result()
+        except asyncio.CancelledError:
+            # 取消等待不会终止网页里已经发起的播放。换歌后由新请求接管。
+            if in_browser and self._preparing is pending:
+                await self.backend.stop_audio()
+            raise
+        finally:
+            if self._preparing is pending:
+                self._preparing = None
+        if isinstance(result, dict):
+            return result
+        data, mime_type = result
+        return await self.play_bytes(data, mime_type=mime_type)
 
     async def play_file(self, file_path: str, *, mime_type: str | None = None) -> dict[str, Any]:
         if not file_path.strip():
             raise ValueError("file_path cannot be empty")
-        return await self.backend.play_file(file_path, mime_type=mime_type)
+        path = Path(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(file_path)
+        if self._config.voice_backend == "browser":
+            # 读取下一首时，取消读取不应停止网页里正在播放的音轨。
+            def read_file() -> tuple[bytes, str]:
+                return path.read_bytes(), mime_type or mimetypes.guess_type(file_path)[0] or "audio/mpeg"
+
+            return await self._prepare_play(asyncio.to_thread(read_file))
+        return await self._play(self.backend.play_file(file_path, mime_type=mime_type))
 
     async def play_bytes(self, data: bytes, *, mime_type: str = "audio/mpeg") -> dict[str, Any]:
         if not data:
             raise ValueError("data cannot be empty")
-        return await self.backend.play_bytes(data, mime_type=mime_type)
+        return await self._play(self.backend.play_bytes(data, mime_type=mime_type))
+
+    async def _play(self, request: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
+        if self._config.voice_backend == "browser":
+            return await self._prepare_play(request, in_browser=True)
+        self._cancel_preparation()
+        # 后端发布音轨后还要广播状态，播放结果可能乱序返回。
+        pending = object()
+        self._pending_plays.append(pending)
+        result = None
+        try:
+            result = await request
+        finally:
+            if pending not in self._pending_plays:
+                result = {"ok": False, "error": "superseded"}
+            else:
+                published = result is not None and result["ok"]
+                if published or await self.backend.get_state() == "joined":
+                    # 旧音轨已被移除，迟到的播放结果不能恢复它的结束通知。
+                    del self._pending_plays[:self._pending_plays.index(pending) + 1]
+                    self._playing_duration = result["duration"] if published else None
+                else:
+                    # 解码失败时旧音轨仍在播放。
+                    self._pending_plays.remove(pending)
+        return result
+
+    async def _notify_play_end(self, event: models.VoicePlayEndEvent) -> None:
+        task = asyncio.current_task()
+        token = _play_end_task.set(task)
+        try:
+            await self._bot.dispatcher.dispatch(
+                "voice.play_end", event, self._bot._make_context(event=event),
+            )
+        except OopzAuthError as exc:
+            await self._bot._handle_voice_auth_error(exc)
+        finally:
+            self._room_tasks.discard(task)
+            _play_end_task.reset(token)
+
+    async def _watch_native(self, area: str, channel: str) -> None:
+        try:
+            # get_state 只读内存。重连期间保留原播放状态，连接终止后才回到 idle。
+            while True:
+                await asyncio.sleep(0.2)
+                state = await self.backend.get_state()
+                if state == "idle":
+                    # 同账号可能已在另一台设备接管语音，不能再按 UID 踢出。
+                    if self._entering:
+                        self._departed = (area, channel)
+                        return
+                    await self._set_room()
+                    await self._notify_disconnected(area, channel)
+                    return
+                if state == "joined" and self._playing_duration is not None and not self._pending_plays:
+                    ended = models.VoicePlayEndEvent(
+                        area=area, channel=channel, duration=self._playing_duration,
+                    )
+                    self._playing_duration = None
+                    # 回调可能正在下载下一首，仍需及时检测 Agora 断开。
+                    task = asyncio.create_task(self._notify_play_end(ended))
+                    self._room_tasks.add(task)
+        except OopzAuthError as exc:
+            await self._bot._handle_voice_auth_error(exc)
 
     async def stop(self) -> None:
+        self._reset_playback()
         await self.backend.stop_audio()
 
     async def pause(self) -> bool:
@@ -190,37 +419,10 @@ class Voice(BaseService):
     async def get_current_time(self) -> float:
         return await self.backend.get_current_time()
 
-    async def _send_identity_once(self) -> bool:
-        """发送身份绑定。返回 True 代表后端确认发送成功。
-
-        首次失败需要在 ``join`` 里触发回滚，后续心跳循环里失败只记日志、等下次重试。
-        """
-        if not self._current_uid:
-            return False
-        try:
-            ok = await self.backend.send_identity(self._config.person_uid, self._current_uid)
-        except Exception:
-            logger.debug("send identity failed", exc_info=True)
-            return False
-        return bool(ok)
-
-    async def _start_identity_heartbeat(self) -> None:
-        await self._stop_identity_heartbeat()
-
-        async def _loop() -> None:
-            while True:
-                await asyncio.sleep(10)
-                await self._send_identity_once()
-
-        self._identity_task = asyncio.create_task(_loop(), name="oopz_voice_identity_heartbeat")
-
-    async def _stop_identity_heartbeat(self) -> None:
-        task = self._identity_task
-        self._identity_task = None
-        if task is None:
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    async def _identity_heartbeat(self, rtc_uid: str) -> None:
+        while True:
+            await asyncio.sleep(10)
+            try:
+                await self.backend.send_identity(self._config.person_uid, rtc_uid)
+            except Exception:
+                logger.debug("语音身份心跳发送失败", exc_info=True)

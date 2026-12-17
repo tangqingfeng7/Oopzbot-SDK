@@ -29,7 +29,7 @@ await bot.messages.recall_message(
 ```python
 @bot.on_message
 async def on_message(message, ctx):
-    if message and message.text.strip() == "/recallme":
+    if message.text.strip() == "/recallme":
         await ctx.recall()
 ```
 

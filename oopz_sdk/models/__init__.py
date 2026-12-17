@@ -29,7 +29,7 @@ from .channel import (ChannelSetting, ChannelType,
                       CreateChannelResult, ChannelEdit, ChannelSign, VoiceChannelMembersResult,
                       VoiceChannelMemberInfo)
 from .general import DailySpeech
-from .event import Event, MessageEvent
+from .event import Event, MessageEvent, VoiceDisconnectedEvent, VoicePlayEndEvent
 from .person import (
     Friendship,
     FriendshipRequest,
@@ -70,6 +70,8 @@ __all__ = [
     "UserInfo",
     "Message",
     "MessageEvent",
+    "VoiceDisconnectedEvent",
+    "VoicePlayEndEvent",
     "MessageSendResult",
     "OperationResult",
     "VoiceChannelMembersResult",

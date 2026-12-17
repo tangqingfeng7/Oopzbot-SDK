@@ -5,19 +5,11 @@
 
 ```python
 import asyncio
-import os
 
 from oopz_sdk import OopzBot, OopzConfig
 
 
-config = OopzConfig(
-    device_id=os.environ["OOPZ_DEVICE_ID"],
-    person_uid=os.environ["OOPZ_PERSON_UID"],
-    jwt_token=os.environ["OOPZ_JWT_TOKEN"],
-    private_key=os.environ["OOPZ_PRIVATE_KEY"],
-)
-
-bot = OopzBot(config)
+bot = OopzBot(OopzConfig.from_env())
 
 @bot.on_message
 async def on_message(message, ctx):
@@ -33,12 +25,5 @@ async def on_private_message(message, ctx):
         await ctx.reply("pong")
 
 
-async def main() -> None:
-    try:
-        await bot.run()
-    finally:
-        await bot.stop()
-
-
-asyncio.run(main())
+asyncio.run(bot.run())
 ```

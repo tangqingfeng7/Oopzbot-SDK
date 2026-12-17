@@ -33,7 +33,11 @@ class EventDispatcher:
         await self._update_cache_before_dispatch(event_name, event, context)
         handlers = self.registry.get_handlers(event_name)
 
+        # 业务回调可以主动停机。离线、关闭和错误通知仍需分发给所有订阅者。
+        business_event = event_name not in ("offline", "close", "error")
         for handler in handlers:
+            if business_event and context.bot.is_stopping():
+                break
             try:
                 result = self._invoke_handler(handler, event_name, event, context)
                 if inspect.isawaitable(result):
@@ -68,9 +72,6 @@ class EventDispatcher:
 
         if event_name in {"ready", "reconnect"}:
             return handler(context)
-
-        if event_name in {"close", "error", "raw_event"}:
-            return handler(context, event)
 
         return handler(context, event)
 

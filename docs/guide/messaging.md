@@ -29,14 +29,7 @@ async def handle_message(message: Message, ctx: EventContext):
     await bot.messages.send_message(text, area=area, channel=channel)
 
 
-async def main() -> None:
-    try:
-        await bot.run()
-    finally:
-        await bot.stop()
-
-
-asyncio.run(main())
+asyncio.run(bot.run())
 ```
 
 ## 富文本和图文混排

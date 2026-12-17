@@ -297,6 +297,8 @@ class NativeVoiceTransport:
                 await player.close()
         # 与网页端一致，发布音频后再广播一次身份和麦克风状态。
         await self._broadcast_state()
+        if self._player is not current and not current.finished.is_set():
+            return {"ok": False, "error": "superseded"}
         return {"ok": True, "duration": current.duration, "agoraUid": uid}
 
     async def _watch_finish(self, player: AudioPlayer) -> None:

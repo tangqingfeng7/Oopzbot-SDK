@@ -1,10 +1,30 @@
 # Event 类型
 
-所有事件都继承自 `Event`。本页只列结构化事件模型；要看 Oopz 原始 event code → SDK event name 的映射，参考 [事件系统](../guide/events.md#oopz-原生-event-code-到-sdk-event-name-映射)。
+网关事件继承自 `Event`。Oopz 原始编号与 SDK 事件名的对应关系见[事件系统](../guide/events.md#oopz-原生-event-code-到-sdk-event-name-映射)。
+
+## `VoicePlayEndEvent`
+
+原生语音后端自然播完一首音频时，SDK 在本地分发 `voice.play_end`。回调签名为 `handler(ctx, event)`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `area` | `str` | 域 ID。 |
+| `channel` | `str` | 语音频道 ID。 |
+| `duration` | `float` | 音频总时长，单位为秒。 |
+
+## `VoiceDisconnectedEvent`
+
+原生后端和浏览器后端在收到本账号被移出当前频道、切换频道的[域事件](../guide/configuration.md#接受来自域的事件推送)时，都会分发 `voice.disconnected`。原生后端还能识别连接终止和重连失败。事件的 `area` 和 `channel` 为断开前的域 ID 和语音频道 ID，均为字符串。回调触发时 `bot.voice.current_sign` 已清空。主动调用 `voice.leave()` 和暂时断线重连不会触发此事件。
+
+```python
+@bot.on_voice_disconnected
+async def on_disconnect(ctx, event):
+    print("语音连接中断", event.area, event.channel)
+```
 
 ## 公共字段
 
-所有事件都包含以下基础字段：
+网关事件包含这些基础字段。
 
 | 字段           | 类型               | 说明                            |
 |--------------|------------------|-------------------------------|
@@ -20,7 +40,7 @@
 
 | 字段           | 类型                | 说明                          |
 |--------------|-------------------|-----------------------------|
-| `message`    | `Message \| None` | 解析后的消息模型。详见 [数据模型 - Message](models.md)。 |
+| `message`    | `Message`         | 解析后的消息模型。详见 [数据模型 - Message](models.md)。 |
 | `is_private` | `bool`            | 是否私信事件（即 `event_type` 为 7 或 56）。 |
 
 消息事件的 handler 拿到的第一个参数就是 `Message`，不是 `MessageEvent`。如果需要 `is_private` 可以从 `ctx.event` 拿。
@@ -34,6 +54,24 @@
       "body": "{\"type\":\"TEXT\",\"data\":\"{\\\"target\\\":\\\"6ad...\\\",\\\"area\\\":\\\"\\\",\\\"channel\\\":\\\"01KP...\\\",\\\"type\\\":\\\"TEXT\\\",\\\"messageId\\\":\\\"142832326542360675\\\",\\\"timestamp\\\":\\\"1776587501099998\\\",\\\"person\\\":\\\"2ce1...\\\",\\\"content\\\":\\\"hi\\\",\\\"text\\\":\\\"hi\\\",\\\"mentionList\\\":[],\\\"isMentionAll\\\":false,\\\"styleTags\\\":[],\\\"referenceMessageId\\\":null,\\\"referenceMessage\\\":null}\"}"
     }
     ```
+
+## `FriendRequestEvent`
+
+收到好友申请时触发 `friend.request`（2）。`person` 是申请人 UID，`friend_request_id` 是申请编号。处理好友请求时，将两者传给 `bot.person.post_friendship_response()`。事件还包含 `name`、`avatar`、`type` 和 `create_time`。
+
+## `FriendDeleteEvent`
+
+好友删除当前账号时触发 `friend.delete`（4）。`person` 是对方的 UID。
+
+## `MessageReactionEvent`
+
+有人添加或撤回表情反应时触发 `message.reaction`（32）。`area`、`channel` 和 `message_id` 定位消息，`person` 是操作用户的 UID，`emoji` 和 `type` 标识表情和操作类型。
+
+```python
+@bot.on("message.reaction")
+async def on_reaction(ctx, event):
+    print(event.message_id, event.person, event.emoji, event.type)
+```
 
 ## `MessageDeleteEvent`
 
@@ -323,7 +361,7 @@ async def on_screen_share(ctx, event):
 
 ## `UnknownEvent`
 
-用于尚未建模的事件，事件名形如 `event_{code}`（如 `event_15`）。
+用于尚未建模的事件，事件名形如 `event_{code}`。
 
 | 字段        | 类型               | 说明              |
 |-----------|------------------|-----------------|
@@ -332,10 +370,10 @@ async def on_screen_share(ctx, event):
 建议在 `on_raw_event` 中记录未知事件，后续再补充 `EventSpec` 和模型：
 
 ```python
+from oopz_sdk.models.event import UnknownEvent
+
 @bot.on_raw_event
 async def raw(ctx, event):
-    if event.event_name.startswith("event_"):
-        # event 是 UnknownEvent 实例时，通过 payload 拿到原始 body
-        body = getattr(event, "payload", {})
-        print(event.event_type, body)
+    if isinstance(event, UnknownEvent):
+        print(event.event_type, event.payload)
 ```
