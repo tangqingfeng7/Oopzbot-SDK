@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC
 from typing import Any, Mapping
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .base import BaseModel
 from oopz_sdk.exceptions import OopzApiError
@@ -133,6 +133,8 @@ class UploadedFileResult(BaseModel):
 
 
 class Attachment(BaseModel, ABC):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     file_key: str = Field(default="", alias="fileKey")
     url: str = ""
     attachment_type: str = Field(default="", alias="attachmentType")
@@ -151,26 +153,15 @@ class Attachment(BaseModel, ABC):
             raise OopzApiError("invalid attachment payload: expected dict", payload=data)
 
         normalized = dict(data)
-        normalized["fileKey"] = str(normalized.get("fileKey") or "")
-        normalized["url"] = str(normalized.get("url") or "")
-        normalized["attachmentType"] = str(normalized.get("attachmentType") or "").upper()
-        normalized["displayName"] = str(normalized.get("displayName") or "")
-        normalized["hash"] = str(normalized.get("hash") or "")
-        normalized["previewFileKey"] = str(normalized.get("previewFileKey") or "")
-
-        try:
-            normalized["fileSize"] = int(normalized.get("fileSize") or 0)
-        except (TypeError, ValueError):
-            normalized["fileSize"] = 0
-        try:
-            normalized["width"] = int(normalized.get("width") or 0)
-        except (TypeError, ValueError):
-            normalized["width"] = 0
-
-        try:
-            normalized["height"] = int(normalized.get("height") or 0)
-        except (TypeError, ValueError):
-            normalized["height"] = 0
+        kind = normalized.get("attachmentType", normalized.get("attachment_type"))
+        normalized["attachmentType"] = str(kind or "").upper()
+        for key in ("fileSize", "width", "height"):
+            if key not in normalized:
+                continue
+            try:
+                normalized[key] = int(normalized[key] or 0)
+            except (TypeError, ValueError):
+                normalized[key] = 0
         normalized["animated"] = coerce_bool(normalized.get("animated"), default=False)
 
         return normalized
@@ -193,7 +184,7 @@ class Attachment(BaseModel, ABC):
         if not isinstance(data, Mapping):
             raise OopzApiError("invalid attachment payload: expected dict", payload=data)
 
-        attachment_type = str(data.get("attachmentType") or "").upper()
+        attachment_type = str(data.get("attachmentType", data.get("attachment_type")) or "").upper()
         if attachment_type == "IMAGE":
             return ImageAttachment.model_validate(data)
         if attachment_type == "AUDIO":

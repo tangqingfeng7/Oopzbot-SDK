@@ -19,7 +19,7 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `MentionInfo`       | `oopz_sdk.models.message.MentionInfo` | 单条消息里的一个 mention，字段：`person`、`is_bot`、`bot_type`、`offset`。 |
 | `MediaInfo`         | `oopz_sdk.models.message.MediaInfo` | 消息附带的视频/封面元信息（`previewImage` / `rawVideo`）。字段：`file_key`、`file_size`、`hash`、`url`、`width`、`height`。 |
 | `MessageSendResult` | `oopz_sdk.models.MessageSendResult` | 发送消息成功的返回值，含 `message_id` 和 `timestamp`。 |
-| `PrivateSession`    | `oopz_sdk.models.PrivateSession` | 私信会话。字段：`uid`、`session_id`、`last_time`、`mute`。 |
+| `PrivateSession`    | `oopz_sdk.models.PrivateSession` | 私信会话。含 `uid`、`session_id`、`last_time`、`mute`、未读数 `unread_count` 和会话预览 `message`。 |
 | `Attachment`        | `oopz_sdk.models.Attachment` | 附件抽象基类。子类：`ImageAttachment` / `AudioAttachment` / `FileAttachment`。`Attachment.parse(payload)` 会按 `attachmentType` 自动派发到正确子类。 |
 | `ImageAttachment`   | `oopz_sdk.models.ImageAttachment` | 图片附件，含 `width` / `height` / `preview_file_key` / `animated`。可用 `ImageAttachment.from_manually(...)` 手动构造。 |
 | `AudioAttachment`   | `oopz_sdk.models.AudioAttachment` | 语音附件（`attachmentType=AUDIO`），额外字段 `duration`。 |
@@ -42,7 +42,7 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `content`              | `str`               | `content`            | 消息原始 content（含 markdown / 占位符）。 |
 | `text`                 | `str`               | `text`               | 渲染用的纯文本。                      |
 | `edit_time`            | `int`               | `editTime`           | 编辑时间，未编辑为 `0`。                |
-| `top_time`             | `str`               | `topTime`            | 置顶时间。缺失、`None` 或数值 `0` 会归一为空字符串；服务端下发字符串 `"0"` 时会原样保留。 |
+| `top_time`             | `str`               | `topTime`            | 置顶时间。缺失或 `None` 时为 `""`，数值 `0` 和字符串 `"0"` 均得到 `"0"`。 |
 | `is_mention_all`       | `bool`              | `isMentionAll`       | 是否艾特全体。                       |
 | `mention_list`         | `list[MentionInfo]` | `mentionList`        | mention 列表。                   |
 | `sticker_id` / `file_key` / `url` / `animated` | `str` / `str` / `str` / `bool` | `id` / `fileKey` / `url` / `animated` | 仅自定义表情消息（`message_type` 为 `STICKER`）有值，这类消息的 `text` 为空。历史消息接口把它们放在 `attachments` 中，SDK 会取到这里。 |
@@ -50,6 +50,9 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `area_page`            | `str`               | `areaPage`           | 域翻页/分页相关字段，多数消息为空。     |
 | `area_count`           | `int`               | `areaCount`          | 域内某种计数，缺失时为 `0`。          |
 | `sender_is_bot`        | `bool`              | `senderIsBot`        | 发送者是否为机器人。                    |
+| `platform` | `str` | `platform` | 发送平台。 |
+| `version_limit` | `int` | `versionLimit` | 消息版本限制。 |
+| `fraud_warning` | `bool` | `fraudWarning` | 是否带有风险提醒。 |
 | `sender_bot_type`      | `str`               | `senderBotType`      | 机器人类型。                        |
 | `attachments`          | `list[Attachment]`  | `attachments`        | 解析后的附件列表。                     |
 | `reference_message`    | `Any`               | `referenceMessage`   | 被回复消息。                        |

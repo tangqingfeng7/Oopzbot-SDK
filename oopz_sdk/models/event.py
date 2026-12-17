@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .base import BaseModel
 from oopz_sdk.exceptions import OopzApiError
@@ -85,15 +85,6 @@ class MessageEvent(Event):
     message: "Message"
     is_private: bool = False
 
-    @model_validator(mode="before")
-    @classmethod
-    def validate_and_normalize(cls, data: Any) -> Any:
-        normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
-        return {
-            **data,
-            **normalized,
-        }
-
 
 class ServerIdEvent(Event):
     server_id: str = Field(default="", alias="serverId")
@@ -107,12 +98,8 @@ class ServerIdEvent(Event):
 
 
 class HeartbeatEvent(Event):
+    """网关心跳。"""
 
-    @model_validator(mode="before")
-    @classmethod
-    def validate_and_normalize(cls, data: Any) -> Any:
-        normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
-        return normalized
 
 class FriendRequestEvent(Event):
     person: str = ""
@@ -173,17 +160,15 @@ class MessageDeleteEvent(Event):
     is_mention_all: bool = Field(default=False, alias="isMentionAll")
     mention_list: list[Any] = Field(default_factory=list, alias="mentionList")
 
-    @model_validator(mode="before")
+    @field_validator("area", "channel", "message_id", "person", mode="before")
     @classmethod
-    def validate_and_normalize(cls, data: Any) -> Any:
-        normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
-        normalized["area"] = str(normalized.get("area") or "")
-        normalized["channel"] = str(normalized.get("channel") or "")
-        normalized["messageId"] = str(normalized.get("messageId") or "")
-        normalized["isMentionAll"] = coerce_bool(normalized.get("isMentionAll"), default=False)
-        normalized["person"] = str(normalized.get("person") or "")
-        normalized["mentionList"] = list(normalized.get("mentionList") or [])
-        return normalized
+    def normalize_id(cls, value: Any) -> str:
+        return str(value or "")
+
+    @field_validator("is_mention_all", mode="before")
+    @classmethod
+    def normalize_mention_all(cls, value: Any) -> bool:
+        return coerce_bool(value)
 
 
 class MessageReactionEvent(Event):
@@ -359,6 +344,8 @@ class ChannelUpdateEvent(Event):
 
 
 class VoiceChannelPresenceEvent(Event):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     area: str = ""
     channel: str = ""
     persons: list[str] = Field(default_factory=list)
@@ -368,26 +355,18 @@ class VoiceChannelPresenceEvent(Event):
     from_area: str = Field(default="", alias="fromArea")
     sort: int = 0
 
-    @model_validator(mode="before")
+    @field_validator("persons", mode="before")
     @classmethod
-    def validate_and_normalize(cls, data: Any) -> Any:
-        normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
-        normalized["area"] = str(normalized.get("area") or "")
-        normalized["channel"] = str(normalized.get("channel") or "")
-        normalized["sound"] = str(normalized.get("sound") or "")
-        normalized["fromChannel"] = str(normalized.get("fromChannel") or "")
-        normalized["fromArea"] = str(normalized.get("fromArea") or "")
+    def normalize_persons(cls, value: Any) -> list[str]:
+        return [str(uid) for uid in value] if isinstance(value, list) else []
 
-        persons = normalized.get("persons", [])
-        normalized["persons"] = [str(x) for x in persons] if isinstance(persons, list) else []
-
-        for key in ("activeNum", "sort"):
-            try:
-                normalized[key] = int(normalized.get(key) or 0)
-            except (TypeError, ValueError):
-                normalized[key] = 0
-
-        return normalized
+    @field_validator("active_num", "sort", mode="before")
+    @classmethod
+    def normalize_number(cls, value: Any) -> int:
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
 
 
 class ChannelCreateEvent(Event):
