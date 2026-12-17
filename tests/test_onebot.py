@@ -31,8 +31,14 @@ from oopz_sdk.adapters.onebot.v12.types import parse_oopz_timestamp as v12_times
 from oopz_sdk.client.ws import CloseInfo
 from oopz_sdk.models import Message, MessageEvent, OperationResult, Profile, UserInfo
 from oopz_sdk.models.event import Event, FriendRequestEvent, MessageDeleteEvent
-from oopz_sdk.models.segment import Image
+from oopz_sdk.models.segment import Image, Mention, MentionAll
 from oopz_sdk.testing.factories import make_config
+
+
+IMAGE_FORMATS = (
+    (to_v11_message, from_v11_message, "file"),
+    (to_onebot_message, lambda message: from_onebot_message(message).parts, "file_id"),
+)
 
 
 class OneBotTest(IsolatedAsyncioTestCase):
@@ -47,9 +53,9 @@ class OneBotTest(IsolatedAsyncioTestCase):
     async def test_local_file_uri_and_cq_reuse_uploaded_image(self) -> None:
         path = self.root / "test image.png"
         PillowImage.new("RGB", (12, 8)).save(path)
-        assert Path(from_v11_message(f"[CQ:image,file={path.as_uri()}]").parts[0].file) == path
-        for parse, key in ((from_v11_message, "file"), (from_onebot_message, "file_id")):
-            segment = parse([{"type": "image", "data": {key: str(path)}}]).parts[0]
+        assert Path(from_v11_message(f"[CQ:image,file={path.as_uri()}]")[0].file) == path
+        for _, parse, key in IMAGE_FORMATS:
+            segment, = parse([{"type": "image", "data": {key: str(path)}}])
             assert Path(segment.file) == path
         media = self.bot.media
         media._request_data = AsyncMock(return_value={
@@ -67,21 +73,21 @@ class OneBotTest(IsolatedAsyncioTestCase):
         assert [call.args[0] for call in media.transport.request_raw.await_args_list] == ["PUT"]
 
     def test_local_paths_and_null_image_fields(self) -> None:
-        for parse, key in ((from_v11_message, "file"), (from_onebot_message, "file_id")):
+        for _, parse, key in IMAGE_FORMATS:
             for path in ("D:/test.png", "../test.png", r"..\test.png", r"D:\test.png"):
-                image = parse([{"type": "image", "data": {key: path}}]).parts[0]
+                image, = parse([{"type": "image", "data": {key: path}}])
                 assert image.file == path and not image.file_key
-            image = parse([{"type": "image", "data": {
+            image, = parse([{"type": "image", "data": {
                 key: "file://localhost/D:/test%20image.png", "width": None, "height": None,
                 "file_size": None, "display_name": None, "preview_file_key": None, "hash": None,
-            }}]).parts[0]
+            }}])
             assert image == Image(file=url2pathname("/D:/test%20image.png"))
 
     def test_image_source_format_and_protocol_priority(self) -> None:
         encoded = base64.b64encode(b"image bytes").decode()
-        for parse, key in ((from_v11_message, "file"), (from_onebot_message, "file_id")):
+        for _, parse, key in IMAGE_FORMATS:
             def picture(data):
-                return parse([{"type": "image", "data": data}]).parts[0]
+                return parse([{"type": "image", "data": data}])[0]
 
             assert picture({key: "base64://" + encoded}).file == b"image bytes"
             with self.assertRaises(ValueError):
@@ -101,9 +107,9 @@ class OneBotTest(IsolatedAsyncioTestCase):
             path = Path(directory) / "cover art.png"
             path.touch()
             relative = str(path.resolve().relative_to(Path.cwd()))
-            for parse, key in ((from_v11_message, "file"), (from_onebot_message, "file_id")):
+            for _, parse, key in IMAGE_FORMATS:
                 for url in ("", "https://example.test/cover.png"):
-                    image, = parse([{"type": "image", "data": {key: relative, "url": url}}]).parts
+                    image, = parse([{"type": "image", "data": {key: relative, "url": url}}])
                     assert image.file == relative and not image.file_key and not image.url
 
     async def test_uploaded_image_takes_priority_over_local_file(self) -> None:
@@ -136,8 +142,8 @@ class OneBotTest(IsolatedAsyncioTestCase):
             file_size=1234, animated=True, display_name="a.gif", preview_file_key="/im/preview.png",
         )
         message = Message.from_api({"text": "![IMAGEw12h8](/im/a.gif)", "attachments": [gif.to_payload()]})
-        for export, parse in ((to_v11_message, from_v11_message), (to_onebot_message, from_onebot_message)):
-            parts = parse(export(message)).parts
+        for export, parse, _ in IMAGE_FORMATS:
+            parts = parse(export(message))
             client = OopzBot(make_config())
             _, attachments = await client.messages._prepare_message_content(*parts)
             assert attachments == [gif.to_payload()]
@@ -158,13 +164,10 @@ class OneBotTest(IsolatedAsyncioTestCase):
             "attachments": [{"attachmentType": "IMAGE", "fileKey": gif.file_key, "url": url}],
         }]})
         message, = await self.bot.messages.get_channel_messages("a", "c")
-        for export, parse, key in (
-            (to_v11_message, from_v11_message, "file"),
-            (to_onebot_message, from_onebot_message, "file_id"),
-        ):
-            forwarded, = parse(export(message)).parts
+        for export, parse, key in IMAGE_FORMATS:
+            forwarded, = parse(export(message))
             assert forwarded.to_attachment().to_payload() == {**gif.to_payload(), "url": url}
-            parts = parse([{"type": "image", "data": {key: gif.file_key}}]).parts
+            parts = parse([{"type": "image", "data": {key: gif.file_key}}])
             _, attachments = await self.bot.messages._prepare_message_content(*parts)
             assert attachments == [{**gif.to_payload(), "url": url}]
 
@@ -188,8 +191,7 @@ class OneBotTest(IsolatedAsyncioTestCase):
             {"type": "at", "data": {"qq": "all"}},
             {"type": "text", "data": {"text": "b"}},
         ])
-        assert cq == array
-        assert cq.mention_list == ["123"] and cq.is_mention_all
+        assert cq == array == ["a", Mention("123"), "[CQ:other,x=y]", MentionAll(), "b"]
 
     async def test_image_with_signed_url_and_no_dimensions(self) -> None:
         path = self.root / "cover.png"
@@ -197,10 +199,10 @@ class OneBotTest(IsolatedAsyncioTestCase):
         self.bot.media._download_image = AsyncMock(return_value=path.read_bytes())
         key = "/im/cover.png"
         url = "https://example.test/cover.png?size=[32,16]&sign=image"
-        image = from_v11_message(
+        parts = from_v11_message(
             f"[CQ:image,file={key},url=https://example.test/cover.png?size=&#91;32&#44;16&#93;&amp;sign=image]"
         )
-        text, attachments = await self.bot.messages._prepare_message_content(*image.parts)
+        text, attachments = await self.bot.messages._prepare_message_content(*parts)
         assert text == f"![IMAGEw32h16]({key})"
         assert attachments[0]["url"] == url
         self.bot.media._download_image.assert_awaited_once_with(url)
@@ -1033,8 +1035,8 @@ class OneBotTest(IsolatedAsyncioTestCase):
         media._request_data.assert_not_awaited()
         uploaded = await media.upload_file(path, file_type="image", ext="png")
         assert media._request_data.await_args.kwargs["body"]["type"] == "IMAGE"
-        image = from_v11_message(f"[CQ:image,file={uploaded.file_key}]")
-        text, _ = await self.bot.messages._prepare_message_content(*image.parts)
+        parts = from_v11_message(f"[CQ:image,file={uploaded.file_key}]")
+        text, _ = await self.bot.messages._prepare_message_content(*parts)
         assert text == "![IMAGEw32h16](/im/cover.png)"
         assert [call.args[0] for call in media.transport.request_raw.await_args_list] == ["PUT"]
 

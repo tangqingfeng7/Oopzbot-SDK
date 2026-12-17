@@ -607,7 +607,7 @@ class OneBotV11Adapter:
         if isinstance(message, str) and parse_bool(auto_escape):
             parts = [message]
         else:
-            parts = from_v11_message(message).parts
+            parts = from_v11_message(message)
         if not any(parts):
             raise ValueError("message cannot be empty")
         # 消息服务会从 Mention 和 MentionAll 自动生成提醒列表。

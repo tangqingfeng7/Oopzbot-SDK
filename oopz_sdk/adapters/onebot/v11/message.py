@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import Any, Iterable, Iterator, Mapping
 
 from oopz_sdk.models.message import Message
@@ -11,13 +10,6 @@ from .types import IdStore
 from ..utils import InvalidSegment, image_from_data, image_to_data, segment_fields
 
 CQ_RE = re.compile(r"\[CQ:(?P<type>\w+)(?P<params>(?:,[^\]]*)?)\]")
-
-
-@dataclass(slots=True)
-class V11SendParts:
-    parts: list[Any]
-    mention_list: list[str]
-    is_mention_all: bool = False
 
 
 def to_v11_message(message: Message, *, ids: IdStore | None = None) -> list[dict[str, Any]]:
@@ -39,7 +31,7 @@ def to_v11_message(message: Message, *, ids: IdStore | None = None) -> list[dict
     return result
 
 
-def from_v11_message(message: str | Mapping[str, Any] | list[Mapping[str, Any]]) -> V11SendParts:
+def from_v11_message(message: str | Mapping[str, Any] | list[Mapping[str, Any]]) -> list[Any]:
     segments: Iterable[Mapping[str, Any]]
     if isinstance(message, str):
         segments = _cq_segments(message)
@@ -51,27 +43,20 @@ def from_v11_message(message: str | Mapping[str, Any] | list[Mapping[str, Any]])
         raise ValueError("message must be text, a segment or a segment list")
 
     parts: list[Any] = []
-    mentions: list[str] = []
-    is_all = False
     for seg in segments:
         seg_type, data = segment_fields(seg)
         if seg_type == "text":
             parts.append(data["text"])
         elif seg_type == "at":
             qq = str(data.get("qq") or "")
-            if qq == "all":
-                is_all = True
-                parts.append(MentionAll())
-            elif qq:
-                mentions.append(qq)
-                parts.append(Mention(qq))
-            else:
+            if not qq:
                 raise InvalidSegment("at segment requires qq")
+            parts.append(MentionAll() if qq == "all" else Mention(qq))
         elif seg_type == "image":
             parts.append(image_from_data(data, "file"))
         else:
             parts.append(f"[{seg_type}:{dict(data)}]")
-    return V11SendParts(parts=parts, mention_list=mentions, is_mention_all=is_all)
+    return parts
 
 
 def _cq_segments(text: str) -> Iterator[Mapping[str, Any]]:
