@@ -551,8 +551,6 @@ await client.articles.unlike_comment(area, channel, article_id, comment_id)
 from oopz_sdk.models import ChannelType
 
 async with OopzRESTClient(config) as client:
-    await client.start()
-
     # 1. 创建并配置帖子频道与分区
     ch = await client.channels.create_channel(area, "活动专区", channel_type=ChannelType.ARTICLE)
     await client.channels.update_channel(area, ch.channel_id, article_gap_second=10)

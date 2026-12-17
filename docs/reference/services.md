@@ -24,15 +24,15 @@ bot.voice
 
 | 属性 | 类 | 主要能力 |
 | --- | --- | --- |
-| `messages` | `Message` | 频道消息、私信、[富文本和图文混排](../guide/messaging.md#富文本和图文混排)、撤回、置顶、历史消息。 |
-| `media` | `Media` | 文件上传。 |
+| `messages` | `Message` | 频道消息、私信、[富文本和图文混排](../guide/messaging.md#富文本和图文混排)、撤回、置顶、会话、历史翻页和未读数。 |
+| `media` | `Media` | 文件上传和[图片复用](media-service.md#复用图片)。 |
 | `areas` | `AreaService` | 域信息、域成员、域频道、域身份组。 |
 | `channels` | `Channel` | 频道设置、创建、修改、删除、进入频道、语音成员。 |
 | `articles` | `Article` | 帖子频道分区增删改查、图片上传、发帖/改帖/删帖、点赞、评论与回复。 |
 | `person`（别名 `members`） | `Person` | 用户资料、游戏和音乐动态、好友、好友请求。 |
 | `moderation` | `Moderation` | 禁言、解禁、禁麦、踢人、拉黑、黑名单。 |
 | `general` | `General` | 获取每日一言等通用平台信息。 |
-| `voice` | `Voice` | 进入语音频道、推流播放、暂停、恢复、音量、退出。仅 `OopzBot` 默认挂载。 |
+| `voice` | `Voice` | 进入语音频道、推流播放、暂停、恢复、音量、播放结束通知、退出。仅 `OopzBot` 默认挂载。 |
 
 ## 调用约定
 
@@ -71,8 +71,5 @@ bot = OopzBot(config)
 async def on_message(message, ctx):
     await ctx.reply("pong")
 
-try:
-    await bot.run()
-finally:
-    await bot.stop()
+await bot.run()
 ```

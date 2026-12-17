@@ -148,6 +148,18 @@ SDK 不会在请求失败时自动探测或轮换备用网关。`base_url` 会�
 
 ## 请求配置 `RequestConfig`
 
+用 `request_config` 设置请求超时，用 `rate_limit` 设置请求间隔。单位均为秒。
+
+```python
+from oopz_sdk import OopzConfig
+from oopz_sdk.config.settings import RateLimitConfig, RequestConfig
+
+config = OopzConfig.from_env(
+    request_config=RequestConfig(timeout=(10, 30)),
+    rate_limit=RateLimitConfig(interval=0.2),
+)
+```
+
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
 | `timeout`      | `(10, 30)` | 连接超时和读取超时。                                  |

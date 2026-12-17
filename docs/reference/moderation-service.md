@@ -119,7 +119,7 @@ print(result.ok)
 
 ---
 
-## `mute_mic(uid, area, duration=VoiceMuteInterval.M5)`
+## `mute_mic(area, uid, duration=VoiceMuteInterval.M5)`
 
 禁麦域内用户。
 
@@ -149,8 +149,8 @@ await bot.moderation.mute_mic(
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
-    | `uid` | `str` | 是 | - | 目标用户 UID，不能为空。 |
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
+    | `uid` | `str` | 是 | - | 目标用户 UID，不能为空。 |
     | `duration` | `VoiceMuteInterval \| int \| None` | 否 | `VoiceMuteInterval.M5` | 禁麦时长。如果传 `int`，表示分钟数，SDK 会自动选择不小于该分钟数的禁麦档位。 |
 
 === "返回值"

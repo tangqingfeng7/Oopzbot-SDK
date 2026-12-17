@@ -116,7 +116,7 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | `RoleInfo`                  | `oopz_sdk.models.RoleInfo` | 用户身份组列表项，含 `owned` 字段标识当前用户是否拥有该身份组。 |
 | `ChannelGroupInfo`          | `oopz_sdk.models.ChannelGroupInfo` | 频道分组（包含其下 `channels` 列表）。 |
 | `ChannelInfo`               | `oopz_sdk.models.area.ChannelInfo` | 频道分组里的单个频道项。 |
-| `ChannelSettings`           | `oopz_sdk.models.area.ChannelSettings` | 频道分组场景下使用的频道设置。 |
+| `ChannelInfoSettings`       | `oopz_sdk.models.area.ChannelInfoSettings` | 频道分组场景下使用的频道设置。 |
 | `ChannelSetting`            | `oopz_sdk.models.ChannelSetting` | `Channel.get_channel_setting_info(channel)` 返回的频道设置。 |
 | `ChannelEdit`               | `oopz_sdk.models.ChannelEdit` | 频道编辑请求模型。SDK 内部用 `ChannelEdit.from_setting(setting, area=..., channel=...)` 在 `update_channel(...)` 里构造请求 body，正常情况下不需要直接调用。 |
 | `ChannelType`               | `oopz_sdk.models.ChannelType` | 枚举：`TEXT` / `VOICE` / `AUDIO` / `ARTICLE`（`AUDIO` 是历史协议中语音类型的别名，`ARTICLE` 为帖子频道）。 |
