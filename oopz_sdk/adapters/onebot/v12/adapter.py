@@ -62,7 +62,7 @@ class OneBotV12Adapter:
         self.self_id = self_id or oopz_bot.config.person_uid
         self.self_info: OneBotSelf = {"platform": platform, "user_id": self.self_id}
 
-        self.store = MessageStore(db_path)
+        self.store = MessageStore(db_path, version=12)
         self._event_sinks: list[EventSink] = []
         self._event_queue: deque[JsonDict] = deque(maxlen=1000)
 

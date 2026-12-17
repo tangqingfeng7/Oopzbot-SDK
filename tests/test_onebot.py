@@ -25,6 +25,7 @@ from oopz_sdk.adapters.onebot.v11.types import (
 from oopz_sdk.adapters.onebot.v12.adapter import OneBotV12Adapter
 from oopz_sdk.adapters.onebot.v12.message import from_onebot_message, to_onebot_message
 from oopz_sdk.adapters.onebot.v12.server import OneBotV12Server
+from oopz_sdk.adapters.onebot.v12.types import MessageRecord, MessageStore
 from oopz_sdk.adapters.onebot.v11.types import parse_oopz_timestamp as v11_timestamp
 from oopz_sdk.adapters.onebot.v12.types import parse_oopz_timestamp as v12_timestamp
 from oopz_sdk.client.ws import CloseInfo
@@ -516,15 +517,58 @@ class OneBotTest(IsolatedAsyncioTestCase):
         self.bot.messages._request_data.assert_not_awaited()
 
     async def test_cleanup_age_keeps_default_and_honors_zero(self) -> None:
-        from oopz_sdk.adapters.onebot.v12.types import MessageRecord
-
         for adapter in (self.v11, self.v12):
             for age in (0, "0"):
                 # 消息时间来自网关，可能晚于本地系统时间。
                 with patch("oopz_sdk.adapters.onebot.v12.types.time.time", return_value=2000):
-                    adapter.store.save(MessageRecord("local", "m", "private", created_at=2001))
+                    key = "123" if adapter is self.v11 else "oopz:local"
+                    adapter.store.save(MessageRecord(key, "m", "private", created_at=2001))
                     assert await adapter.cleanup_message_mapping({}) == {"deleted": 0}
                     assert await adapter.cleanup_message_mapping({"older_than_seconds": age}) == {"deleted": 1}
+
+    def test_standalone_message_store_accepts_caller_ids(self) -> None:
+        store = MessageStore(self.root / "messages.db")
+        store.save(MessageRecord("local", "m", "private", channel="s", user_id="peer"))
+        assert store.get("local").oopz_message_id == "m"
+        assert store.get_author("m", "private", "", "s") == "peer"
+        assert store.cleanup(0) == 1
+        assert store.get("local") is None
+
+    def test_v11_ignores_custom_ids_starting_with_digits(self) -> None:
+        v11 = self.v11.store
+        store = MessageStore(v11.db_path)
+        store.save(MessageRecord("123:local", "custom", "private", channel="s", user_id="other", created_at=1))
+        assert v11.get("123:local") is None
+        assert v11.get_author("custom", "private", "", "s") == ""
+        for age in (60, 0):
+            v11.save(MessageRecord("123", "m", "private", channel="s", user_id="peer", created_at=1))
+            assert v11.get("123").user_id == v11.get_author("m", "private", "", "s") == "peer"
+            assert v11.cleanup(age) == 1
+            assert store.get("123") is None
+            assert store.get("123:local").user_id == "other"
+
+    async def test_shared_database_keeps_each_protocol_messages_separate(self) -> None:
+        db = self.root / "shared.db"
+        v11 = OneBotV11Adapter(self.bot, "me", db_path=db)
+        v12 = OneBotV12Adapter(self.bot, "me", db_path=db)
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer"))
+        event = MessageEvent(event_name="message", event_type=9, message=Message(
+            area="a", channel="c", message_id="m", sender_id="peer", text="ping", timestamp="1",
+        ))
+        for cleanup, other, age in ((v11, v12, 0), (v12, v11, 60)):
+            first = await cleanup.emit_event(event)
+            second = await other.emit_event(event)
+            assert cleanup.store.get(str(second["message_id"])) is None
+            assert await cleanup.cleanup_message_mapping({"older_than_seconds": age}) == {"deleted": 1}
+            assert cleanup.store.get(str(first["message_id"])) is None
+            assert other.store.get(str(second["message_id"])).oopz_message_id == "m"
+
+        await v11.emit_event(MessageEvent(
+            event_name="message.private", event_type=7, is_private=True,
+            message=Message(channel="s", message_id="dm", sender_id="peer", text="hi"),
+        ))
+        assert v11.store.get_author("dm", "private", "", "s") == "peer"
+        assert v12.store.get_author("dm", "private", "", "s") == ""
 
     async def test_v11_missing_nickname_preserves_event_but_auth_failure_propagates(self) -> None:
         self.bot.add_adapter(self.v11)

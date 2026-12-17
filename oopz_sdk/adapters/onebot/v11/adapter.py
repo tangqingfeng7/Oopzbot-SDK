@@ -73,7 +73,7 @@ class OneBotV11Adapter:
         self.ids = IdStore(db_path, person_uid=oopz_bot.config.person_uid, self_id=str(self_oopz_id))
         self.self_oopz_id = self.ids.account
         self.self_id = self.ids.login_id
-        self.store = MessageStore(db_path)
+        self.store = MessageStore(db_path, version=11)
 
         self._event_sinks: list[EventSink] = []
         self._event_queue: deque[JsonDict] = deque(maxlen=1000)

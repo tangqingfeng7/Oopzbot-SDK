@@ -58,12 +58,20 @@ class MessageRecord:
 
 
 class MessageStore:
-    def __init__(self, db_path: str | Path | None = None) -> None:
+    def __init__(self, db_path: str | Path | None = None, *, version: Literal[11, 12] | None = None) -> None:
         if db_path is None:
-            db_path = Path.cwd() / ".oopz_sdk" / "onebot_v12_message_map.sqlite3"
+            filename = "onebot_v11.sqlite3" if version == 11 else "onebot_v12_message_map.sqlite3"
+            db_path = Path.cwd() / ".oopz_sdk" / filename
 
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._version = version
+        # SQLite 的 GLOB 星号可匹配任意字符，v11 要排除含有非数字的 ID。
+        self._id_filter = {
+            None: "1",
+            11: "ob_message_id <> '' AND ob_message_id NOT GLOB '*[^0-9]*'",
+            12: "ob_message_id GLOB 'oopz:*'",
+        }[version]
         self._lock = threading.RLock()
         self._init_db()
 
@@ -151,6 +159,10 @@ class MessageStore:
         ob_message_id = str(ob_message_id or "")
         if not ob_message_id:
             return None
+        if self._version == 11 and not (ob_message_id.isascii() and ob_message_id.isdecimal()):
+            return None
+        if self._version == 12 and not ob_message_id.startswith("oopz:"):
+            return None
 
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
@@ -186,10 +198,10 @@ class MessageStore:
         """编辑或撤回缺少作者时，按原消息所在的会话查找。"""
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT user_id FROM message_map
                 WHERE oopz_message_id = ? AND detail_type = ? AND area = ? AND channel = ?
-                  AND user_id != ''
+                  AND user_id != '' AND {self._id_filter}
                 """,
                 (message_id, detail_type, area, channel),
             ).fetchone()
@@ -200,11 +212,10 @@ class MessageStore:
         if seconds < 0:
             raise ValueError("older_than_seconds must be non-negative")
         with self._lock, closing(self._connect()) as conn:
-            if seconds == 0:
-                # 全部清理不依赖本机时间与消息时间是否同步。
-                cur = conn.execute("DELETE FROM message_map")
-            else:
-                cur = conn.execute("DELETE FROM message_map WHERE created_at < ?", (time.time() - seconds,))
+            cur = conn.execute(
+                f"DELETE FROM message_map WHERE {self._id_filter} AND (? = 0 OR created_at < ?)",
+                (seconds, time.time() - seconds),
+            )
             conn.commit()
             return cur.rowcount
 
