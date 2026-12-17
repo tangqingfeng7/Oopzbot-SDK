@@ -1,36 +1,40 @@
 from __future__ import annotations
 
 import asyncio
-import logging
-from typing import Optional, Any, List, Literal
+from typing import Any, Literal, Optional, cast
+
+from pydantic import ValidationError
 
 from oopz_sdk import models
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.models.segment import Image, Mention, MentionAll, Segment
 from oopz_sdk.models.message import MentionInfo
-from oopz_sdk.services import BaseService
-from oopz_sdk.utils.image import get_image_info, guess_image_ext, get_image_info_from_bytes, guess_image_ext_from_bytes, \
-    read_image_bytes
+from oopz_sdk.services import BaseService, _require_int, _require_non_empty_str
+from oopz_sdk.utils.image import get_image_info_from_bytes, guess_image_ext_from_bytes, read_image_bytes
 from oopz_sdk.models import build_segments, normalize_message_parts
 from oopz_sdk.utils.reaction_emoji import normalize_reaction_emoji
 
-logger = logging.getLogger(__name__)
 
-
-def _raise_invalid_mention(value):
-    raise TypeError(
-        f"mention_list must contain MentionInfo models, got {type(value).__name__}"
-    )
+def _response_rows(value: Any, name: str) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise OopzApiError(f"expected a list in {name}", payload=value)
+    return value
 
 
 def _collect_mentions(
         parts: tuple[str | Segment, ...],
-        mention_list: Optional[list],
+        mention_list: list[MentionInfo] | None,
         is_mention_all: bool,
-) -> tuple[list, bool]:
+) -> tuple[list[MentionInfo], bool]:
     """把 Mention / MentionAll 片段补进 mentionList 和 isMentionAll。"""
     mentions = list(mention_list or [])
-    known = {item.person for item in mentions if isinstance(item, MentionInfo)}
+    known = set()
+    for item in mentions:
+        if not isinstance(item, MentionInfo):
+            raise TypeError(f"mention_list must contain MentionInfo models, got {type(item).__name__}")
+        known.add(item.person)
     for part in parts:
         if isinstance(part, MentionAll):
             is_mention_all = True
@@ -49,24 +53,18 @@ class Message(BaseService):
         """
         统一处理文本 / Segment / 附件输入，输出最终 text 和 attachments。
         """
-        message_parts = list(parts)
+        if any(not isinstance(part, str) for part in parts):
+            if attachments:
+                raise ValueError("Manual attachments cannot be used together with Segment-style message parts")
+            segments = await self._resolve_segments(normalize_message_parts(parts))
+            return build_segments(segments)
+
         manual_attachments = []
         for attachment in attachments or []:
             if not isinstance(attachment, models.Attachment):
                 raise TypeError("attachments must contain Attachment models")
             manual_attachments.append(attachment.to_payload())
-        has_segment_parts = any(not isinstance(part, str) for part in message_parts)
-        if has_segment_parts and manual_attachments:
-            raise ValueError("Manual attachments cannot be used together with Segment-style message parts")
-
-        if has_segment_parts:
-            segments = normalize_message_parts(message_parts)
-            resolved_segments = await self._resolve_segments(segments)
-            built_text, built_attachments = build_segments(resolved_segments)
-            return built_text, built_attachments
-
-        built_text = "".join(str(part) for part in message_parts)
-        return built_text, manual_attachments
+        return "".join(cast(tuple[str, ...], parts)), manual_attachments
 
     def _build_message_payload(
             self,
@@ -75,8 +73,8 @@ class Message(BaseService):
             area: str,
             channel: str,
             target: str,
-            attachments: Optional[list] = None,
-            mention_list: Optional[list] = None,
+            mention_list: list[MentionInfo],
+            attachments: list,
             is_mention_all: bool = False,
             style_tags: Optional[list] = None,
             reference_message_id: Optional[str] = None,
@@ -84,50 +82,46 @@ class Message(BaseService):
             display_name: str = "",
             duration: int = 0,
             version: str = "v2",
-    ) -> tuple[dict[str, Any], str, str]:
-        client_message_id = self.signer.client_message_id()
-        timestamp = self.signer.timestamp_us()
-
+    ) -> dict[str, Any]:
         message_payload: dict[str, Any] = {
             "area": area,
             "channel": channel,
             "target": target,
             "text": text,
             "content": text,
-            "clientMessageId": client_message_id,
-            "timestamp": timestamp,
+            "clientMessageId": self.signer.client_message_id(),
+            "timestamp": self.signer.timestamp_us(),
             "isMentionAll": is_mention_all,
-            "mentionList": [
-                mention.to_payload()
-                if isinstance(mention, MentionInfo)
-                else _raise_invalid_mention(mention)
-                for mention in (mention_list or [])
-            ],
+            "mentionList": [mention.to_payload() for mention in mention_list],
             "styleTags": style_tags or [],
             "referenceMessageId": reference_message_id,
             "animated": animated,
             "displayName": display_name,
             "duration": duration,
-            "attachments": attachments or [],
+            "attachments": attachments,
         }
 
         if version == "v2":
-            return {"message": message_payload}, client_message_id, timestamp
+            return {"message": message_payload}
         if version == "v1":
-            return message_payload, client_message_id, timestamp
+            return message_payload
         raise ValueError(f"Unsupported message body version: {version}")
 
     async def open_private_session(self, target: str) -> models.PrivateSession:
-        """
-        打开或创建与指定用户的私信会话。
-        """
-        target = target.strip()
-        if not target:
-            raise ValueError("target is required for open_private_session()")
+        """打开或创建与指定用户的私信会话。"""
+        target = _require_non_empty_str(target, "target")
+        resp = await self._request_data("PATCH", "/client/v1/chat/v1/to", params={"target": target})
+        session = self._parse_session(resp)
+        if not session.session_id:
+            raise OopzApiError(f"Failed to open private session for target={target}", payload=resp)
+        return session
 
-        url_path = "/client/v1/chat/v1/to"
-        resp = await self._request_data("PATCH", url_path, params={"target": target})
-        return models.PrivateSession.from_api(resp)
+    def _parse_session(self, data: dict) -> models.PrivateSession:
+        session = models.PrivateSession.from_api(data)
+        if session.message is not None:
+            session.message.channel = session.message.channel or session.session_id
+            self._bot.media.remember_images(session.message)
+        return session
 
     async def send_message(
             self,
@@ -135,7 +129,7 @@ class Message(BaseService):
             area: str,
             channel: str,
             attachments: Optional[list] = None,
-            mention_list: Optional[list] = None,
+            mention_list: list[MentionInfo] | None = None,
             is_mention_all: bool = False,
             style_tags: Optional[list] = None,
             reference_message_id: Optional[str] = None,
@@ -152,16 +146,16 @@ class Message(BaseService):
         if channel.strip() == "":
             raise ValueError("channel is required for send_message()")
 
+        mention_list, is_mention_all = _collect_mentions(texts, mention_list, is_mention_all)
         built_text, built_attachments = await self._prepare_message_content(
             *texts,
             attachments=attachments,
         )
-        mention_list, is_mention_all = _collect_mentions(texts, mention_list, is_mention_all)
 
         default_style = ["IMPORTANT"] if self._config.use_announcement_style else []
         final_style_tags = style_tags if style_tags is not None else default_style
 
-        body, client_message_id, timestamp = self._build_message_payload(
+        body = self._build_message_payload(
             text=built_text,
             area=area,
             channel=channel,
@@ -189,7 +183,7 @@ class Message(BaseService):
             target: str,
             channel: Optional[str] = None,
             attachments: Optional[list] = None,
-            mention_list: Optional[list] = None,
+            mention_list: list[MentionInfo] | None = None,
             is_mention_all: bool = False,
             style_tags: Optional[list] = None,
             reference_message_id: Optional[str] = None,
@@ -207,18 +201,15 @@ class Message(BaseService):
         if not target:
             raise ValueError("target is required for send_private_message()")
 
+        mention_list, is_mention_all = _collect_mentions(texts, mention_list, is_mention_all)
         if not channel:
             session = await self.open_private_session(target)
-            if not session.session_id:
-                raise OopzApiError(f"Failed to open private session for target={target}")
             channel = session.session_id
         built_text, built_attachments = await self._prepare_message_content(
             *texts,
             attachments=attachments,
         )
-        mention_list, is_mention_all = _collect_mentions(texts, mention_list, is_mention_all)
-
-        body, client_message_id, timestamp = self._build_message_payload(
+        body = self._build_message_payload(
             area="",
             text=built_text,
             channel=channel,
@@ -226,7 +217,7 @@ class Message(BaseService):
             attachments=built_attachments,
             mention_list=mention_list,
             is_mention_all=is_mention_all,
-            style_tags=style_tags or [],
+            style_tags=style_tags,
             reference_message_id=reference_message_id,
             animated=animated,
             display_name=display_name,
@@ -238,24 +229,16 @@ class Message(BaseService):
 
         resp = await self._request_data("POST", url_path, body=body)
 
-        model = models.MessageSendResult.from_api(resp)
-        return model
+        return models.MessageSendResult.from_api(resp)
 
     async def _resolve_segments(self, segments: list[Segment]) -> list[Segment]:
         resolved: list[Segment] = []
 
         for seg in segments:
-            # 目前仅 Image 需要特殊处理，其他类型直接原样添加到 resolved 列表中
             if isinstance(seg, Image):
-                if seg.is_uploaded:
-                    resolved.append(seg)
-                    continue
-
+                seg = await self._bot.media.resolve_image(seg)
                 if seg.has_file:
-                    resolved.append(await self._upload_image_segment(seg))
-                    continue
-
-                raise ValueError("ImageSegment is neither uploaded nor backed by a local file")
+                    seg = await self._upload_image_segment(seg)
             resolved.append(seg)
         return resolved
 
@@ -312,48 +295,129 @@ class Message(BaseService):
         resp = await self._request_data("POST", url_path, body=body)
         return models.OperationResult.from_api(resp)
 
+    async def list_sessions(self, last_time: str = "0") -> list[models.PrivateSession]:
+        """列出最近的私信会话、未读数和会话预览。"""
+        data = await self._request_data(
+            "POST", "/im/session/v1/sessions", body={"lastTime": str(last_time or "0")},
+        )
+        if not isinstance(data, dict) or "sessions" not in data:
+            raise OopzApiError("expected a sessions response", payload=data)
+        return [self._parse_session(row) for row in _response_rows(data["sessions"], "sessions")]
+
     async def get_channel_messages(
             self,
             area: str,
             channel: str,
-            size: int = 50
-    ) -> List[models.Message]:
-        if area.strip() == "":
-            raise ValueError("area is required for get_channel_messages")
-        if channel.strip() == "":
-            raise ValueError("channel is required for get_channel_messages")
-        if size <= 0:
-            raise ValueError("size must be positive")
+            size: int = 50,
+            *,
+            before_message_id: str = "",
+    ) -> list[models.Message]:
+        """从新到旧读取频道消息，指定起点时不包含该条消息。"""
+        area = _require_non_empty_str(area, "area")
+        return await self._messages_before(area, channel, size, before_message_id)
 
-        url_path = "/im/session/v2/messageBefore"
+    async def get_private_messages(
+            self,
+            channel: str,
+            size: int = 50,
+            *,
+            before_message_id: str = "",
+    ) -> list[models.Message]:
+        """按私信会话 ID 读取消息。"""
+        return await self._messages_before("", channel, size, before_message_id)
+
+    async def _messages_before(
+            self, area: str, channel: str, size: int, before_message_id: str,
+    ) -> list[models.Message]:
+        channel = _require_non_empty_str(channel, "channel")
+        _require_int(size, "size", min_value=1)
         params = {"area": area, "channel": channel, "size": str(size)}
+        if before_message_id != "":
+            params["messageId"] = _require_non_empty_str(before_message_id, "before_message_id")
+        data = await self._request_data("GET", "/im/session/v2/messageBefore", params=params)
+        return self._parse_messages(data, area=area, channel=channel)
 
-        data = await self._request_data("GET", url_path, params=params)
+    async def get_top_messages(self, area: str, channel: str) -> list[models.Message]:
+        """读取频道置顶消息。"""
+        params = {
+            "area": _require_non_empty_str(area, "area"),
+            "channel": _require_non_empty_str(channel, "channel"),
+        }
+        data = await self._request_data("GET", "/im/session/v2/topMessages", params=params)
+        return self._parse_messages(data, area=params["area"], channel=params["channel"])
 
-        if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
-            raise OopzApiError(
-                "response format error: expected dict with 'messages' list",
-                payload=data,
-            )
-        return [models.Message.from_api(message) for message in data["messages"]]
+    def _parse_messages(self, data: Any, *, area: str, channel: str) -> list[models.Message]:
+        if not isinstance(data, dict) or "messages" not in data:
+            raise OopzApiError("expected a messages list", payload=data)
+
+        # 历史接口把引用原文单列在 referenceMessages 中，按 ID 关联到回复。
+        references = {}
+        for item in _response_rows(data.get("referenceMessages"), "referenceMessages"):
+            if not isinstance(item, dict):
+                raise OopzApiError("expected an object in referenceMessages", payload=item)
+            if item.get("messageId"):
+                references[str(item["messageId"])] = item
+        messages = [models.Message.from_api(item) for item in _response_rows(data["messages"], "messages")]
+        for message in messages:
+            # 历史接口可能只返回频道 ID，沿用本次查询的会话上下文。
+            message.area = message.area or area
+            message.channel = message.channel or channel
+            if message.reference_message_id and message.reference_message is None:
+                message.reference_message = references.get(message.reference_message_id)
+            self._bot.media.remember_images(message)
+        return messages
+
+    async def get_areas_unread(self, areas: list[str]) -> dict[str, list[models.ChannelUnread]]:
+        """按域查询各频道的未读消息数。"""
+        return await self._get_unread(areas, "/im/session/v1/areasUnread", "unReads")
+
+    async def get_areas_mention_unread(self, areas: list[str]) -> dict[str, list[models.ChannelUnread]]:
+        """按域查询各频道的未读提醒数。"""
+        return await self._get_unread(areas, "/im/session/v1/areasMentionUnread", "mentionUnReads")
+
+    async def _get_unread(
+            self, areas: list[str], path: str, key: str,
+    ) -> dict[str, list[models.ChannelUnread]]:
+        if not isinstance(areas, (list, tuple)):
+            raise TypeError("areas must be a list of area IDs")
+        if not areas:
+            return {}
+        areas = [_require_non_empty_str(area, "area") for area in areas]
+        data = await self._request_data("POST", path, body={"areas": areas})
+        if not isinstance(data, dict) or key not in data:
+            raise OopzApiError(f"expected {key} in unread response", payload=data)
+        groups = data[key]
+        if groups is None:
+            return {}
+        if not isinstance(groups, dict):
+            raise OopzApiError(f"expected a map of areas in {key}", payload=data)
+        try:
+            return {
+                area: [models.ChannelUnread.model_validate(item) for item in _response_rows(rows, key)]
+                for area, rows in groups.items()
+            }
+        except ValidationError as exc:
+            raise OopzApiError(f"invalid channel in {key}", payload=data) from exc
+
+    async def get_system_message_unread_count(self) -> int:
+        """查询系统消息未读总数。"""
+        data = await self._request_data("GET", "/im/systemMessage/v1/unreadCount")
+        if not isinstance(data, dict) or "unreadCount" not in data:
+            raise OopzApiError("expected unreadCount in system message response", payload=data)
+        try:
+            return int(data["unreadCount"] or 0)
+        except (TypeError, ValueError) as exc:
+            raise OopzApiError("invalid unreadCount in system message response", payload=data) from exc
 
     async def _upload_image_segment(self, seg: Image) -> Image:
-        if seg.file is None:
-            raise ValueError("Image segment has no file for upload")
+        def read_image():
+            payload, filename = read_image_bytes(seg.file)
+            width, height = seg.width, seg.height
+            if width <= 0 or height <= 0:
+                width, height, _ = get_image_info_from_bytes(payload)
+            return payload, filename, width, height, guess_image_ext_from_bytes(payload, filename)
 
-        payload, filename = await asyncio.to_thread(read_image_bytes, seg.file)
-
-        width = seg.width
-        height = seg.height
-        file_size = seg.file_size
-
-        if width <= 0 or height <= 0 or file_size <= 0:
-            width, height, file_size = await asyncio.to_thread(
-                get_image_info_from_bytes,
-                payload,
-            )
-
-        ext = guess_image_ext_from_bytes(payload, filename)
+        payload, filename, width, height, ext = await asyncio.to_thread(read_image)
 
         upload_result = await self._bot.media.upload_bytes(
             payload,
@@ -361,6 +425,7 @@ class Message(BaseService):
             ext=ext,
             animated=seg.animated,
             display_name=seg.display_name or filename,
+            image_size=(width, height),
         )
 
         return Image.from_uploaded(
@@ -368,11 +433,9 @@ class Message(BaseService):
             url=upload_result.url,
             width=width,
             height=height,
-            file_size=file_size,
-            hash="",
+            file_size=upload_result.file_size,
             animated=upload_result.animated,
             display_name=upload_result.display_name,
-            preview_file_key=getattr(upload_result, "preview_file_key", ""),
         )
 
     async def top_message(self,

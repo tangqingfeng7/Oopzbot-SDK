@@ -90,9 +90,29 @@ await bot.messages.send_private_message(
 
 如果不传 `channel`，SDK 会先调用 `open_private_session(target)` 打开或创建私信会话，再发送到该会话。
 
+## 查询消息
+
+用 `bot.messages.list_sessions()` 找到私信会话。读取私信时传 `session_id`，读取频道消息时传域和频道 ID。两者都可以用 `before_message_id` 读取更早的消息。
+
+```python
+page = await bot.messages.get_channel_messages(area, channel, size=20)
+if page:
+    older = await bot.messages.get_channel_messages(
+        area, channel, size=20, before_message_id=page[-1].message_id,
+    )
+```
+
+更多查询示例见 [Message Service](../reference/message-service.md)，包括置顶列表、频道未读数、未读 @ 和系统消息未读数。
+
+设置登录环境变量、`OOPZ_AREA_ID` 和 `OOPZ_CHANNEL_ID` 后，在仓库根目录运行查询示例。
+
+```bash
+python examples/message_queries.py
+```
+
 ## 在事件中进行快捷动作
 
-!!! tips
+!!! tip
     在事件回调里，`ctx` 还提供了几个快捷方法，可以直接对当前消息进行回复、撤回、添加反应等操作，无需再传 `area` 和 `channel`。
 
 ### 发送消息 send
@@ -138,7 +158,7 @@ async def handle_message(message: Message, ctx: EventContext):
         await ctx.recall()
 ```
 
-当前私信不支持撤回操作, 调用会导致 `RuntimeError`。
+在私信回调中调用 `ctx.recall()` 会抛出 `RuntimeError`。撤回自己发出的私信请用 `bot.messages.recall_private_message()`。
 
 ### 给消息一个反应 reaction
 
@@ -161,6 +181,8 @@ SDK 支持用 `Segment` 组合消息内容。常用类型：
 | `Mention("用户 UID")` | at指定用户        |
 | `MentionAll()`      | at全体          |
 | `Image("a.png")`    | 图片输入，发送前会自动上传 |
+| `Image(file_key=key)` | 复用同一客户端最近上传、收到或查询过的图片 |
+| `Image(url=url)` | 下载外部图片并上传到 Oopz |
 
 示例：
 

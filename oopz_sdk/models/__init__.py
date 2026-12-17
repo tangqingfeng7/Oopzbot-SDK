@@ -39,7 +39,7 @@ from .person import (
     UserLevelInfo,
     UserRemarkNamesResponse,
 )
-from .message import Message, MessageSendResult, PrivateSession, MessageEmojiItem, VoiceInteractionSticker
+from .message import ChannelUnread, Message, MessageSendResult, PrivateSession, MessageEmojiItem, VoiceInteractionSticker
 from .moderation import TextMuteInterval, VoiceMuteInterval
 from .segment import build_segments, normalize_message_parts
 
@@ -75,6 +75,7 @@ __all__ = [
     "VoiceChannelMembersResult",
     "VoiceChannelMemberInfo",
     "PrivateSession",
+    "ChannelUnread",
     "TextMuteInterval",
     "VoiceMuteInterval",
     "PlayingState",

@@ -1,12 +1,12 @@
 # Message Service
 
-`Message Service` 用于发送频道消息、发送私信、打开私信会话、撤回消息、获取频道历史消息和置顶消息。
+`client.messages` 和 `bot.messages` 都支持收发频道消息和私信、读取会话和未读数、翻阅历史、撤回和置顶。
 
 ---
 
 ## `open_private_session(target)`
 
-打开或创建与指定用户的私信会话。
+打开或创建与指定用户的私信会话。如果接口没有返回会话 ID，方法会抛出 `OopzApiError`。
 
 ```python
 session = await client.messages.open_private_session(target="用户 UID")
@@ -30,7 +30,43 @@ print(session.session_id)
     | `uid` | `str` | `""` | `uid` | 对方用户 UID。 |
     | `last_time` | `str` | `""` | `lastTime` | 会话最后更新时间。 |
     | `mute` | `bool` | `False` | `mute` | 当前私信会话是否静音。 |
-    | `session_id` | `str` | `""` | `sessionId` | 私信会话 ID。发送私信或撤回私信时会用到。 |
+    | `session_id` | `str` | `""` | `sessionId` | 私信会话 ID。读取历史、发送或撤回私信时用作 `channel`。 |
+    | `unread_count` | `int` | `0` | `unReadCount` | 会话未读数。 |
+    | `message` | `Message \| None` | `None` | `message` | 服务端返回的会话预览。 |
+
+---
+
+## `list_sessions(last_time="0")`
+
+返回最近的私信会话 `list[PrivateSession]`。`last_time` 对应接口的 `lastTime`，默认为 `"0"`。传入上次的时间仍可能返回相同会话。要翻阅某个会话的历史消息，使用 `get_private_messages()` 的 `before_message_id`。
+
+```python
+sessions = await client.messages.list_sessions()
+for session in sessions:
+    print(session.uid, session.unread_count, session.last_time)
+```
+
+`open_private_session()` 和 `list_sessions()` 返回的预览消息如果缺少 `channel`，SDK 会填入会话 ID。预览、历史和引用原文中的图片可以在同一客户端内通过 [`file_key` 复用](media-service.md#复用图片)。
+
+!!! note "会话预览"
+    撤回后，`session.message` 仍可能保留原消息预览。要确认消息是否仍在会话中，请用 `get_private_messages()` 读取对应时间段的历史。
+
+---
+
+## `get_private_messages(channel, size=50, *, before_message_id="")`
+
+用 `PrivateSession.session_id` 读取私信历史，返回从新到旧排列的 `list[Message]`。`size` 必须是正整数。传入上一页最后一条消息的 ID 可继续读取更早的消息。省略 `before_message_id` 或传空字符串时从最新一页开始，只含空白字符的 ID 会抛出 `ValueError`。
+
+```python
+sessions = await client.messages.list_sessions()
+if sessions:
+    channel = sessions[0].session_id
+    page = await client.messages.get_private_messages(channel, size=20)
+    if page:
+        older = await client.messages.get_private_messages(
+            channel, size=20, before_message_id=page[-1].message_id,
+        )
+```
 
 ---
 
@@ -56,11 +92,11 @@ print(result.message_id)
     | `area` | `str` | 是 | - | 域 ID，不能为空 |
     | `channel` | `str` | 是 | - | 频道 ID，不能为空 |
     | `attachments` | `list[Attachment] \| None` | 否 | `None` | 仅在正文全部使用字符串时手动传入 |
-    | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表，`Mention` 片段会自动加入 |
+    | `mention_list` | `list[MentionInfo] \| None` | 否 | `None` | 手动提醒列表。使用 `Mention` 片段时自动加入，按用户 ID 去重。 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体，使用 `MentionAll` 片段时自动为 `True` |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签，例如 `IMPORTANT` |
     | `reference_message_id` | `str \| None` | 否 | `None` | 被回复消息 ID |
-    | `animated` | `bool` | 否 | `False` |  |
+    | `animated` | `bool` | 否 | `False` | 消息的动画标记。动图附件使用 `Image(..., animated=True)`。 |
     | `display_name` | `str` | 否 | `""` | 展示名 |
     | `duration` | `int` | 否 | `0` | 媒体时长 |
     | `version` | `"v1" \| "v2"` | 否 | `"v2"` | 发送接口版本 |
@@ -107,7 +143,7 @@ print(result.message_id)
 
     SDK 会直接发送文本消息。
 
-    如果传入的是 `Image` 这类 Segment，SDK 会先读取并上传图片输入，再生成 Oopz 需要的图片占位文本和附件信息。图片输入支持本地路径、bytes、base64 / data URL 和 file-like 对象，详见 [Media Service](media-service.md)。
+    `Image` 支持本地路径、bytes、base64、data URL 和文件对象。SDK 会先上传本地图片，再生成占位文本和附件。已有上传结果时，可用 `Image(file_key=...)` [复用图片](media-service.md#复用图片)。
 
 ---
 
@@ -134,7 +170,7 @@ print(result.message_id)
     | `target` | `str` | 是 | - | 目标用户 UID，不能为空。 |
     | `channel` | `str \| None` | 否 | `None` | 私信会话 ID；不传时自动调用 `open_private_session()`。 |
     | `attachments` | `list[Attachment] \| None` | 否 | `None` | 仅在正文全部使用字符串时手动传入 |
-    | `mention_list` | `list \| None` | 否 | `None` | 手动 mention 列表，`Mention` 片段会自动加入。 |
+    | `mention_list` | `list[MentionInfo] \| None` | 否 | `None` | 手动提醒列表。使用 `Mention` 片段时自动加入，按用户 ID 去重。 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体。 |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签。 |
     | `reference_message_id` | `str \| None` | 否 | `None` | 被回复消息 ID。 |
@@ -236,7 +272,7 @@ print(result.ok)
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
     | `message_id` | `str` | 是 | - | Oopz 消息 ID，不能为空。 |
-    | `channel` | `str` | 是 | - | 私信会话 ID，不能为空。 |
+    | `channel` | `str` | 是 | - | 私信会话 ID。传 `""` 时 SDK 会调用 `open_private_session(target)` 获取会话 ID。 |
     | `target` | `str` | 是 | - | 目标用户 UID，不能为空。(See `open_private_session()`) |
     | `area` | `str \| None` | 否 | `None` | 私信目标所属域 ID。一般可不传。 |
     | `timestamp` | `str \| int \| float \| None` | 否 | `None` | 可选时间戳；不传时 SDK 自动生成当前微秒时间戳。 |
@@ -254,18 +290,16 @@ print(result.ok)
 
 ---
 
-## `get_channel_messages(area, channel, size=50)`
+## `get_channel_messages(area, channel, size=50, *, before_message_id="")`
 
-获取频道历史消息。
+按从新到旧的顺序返回频道历史。首次请求省略 `before_message_id`，读到空列表时结束翻页。
 
 ```python
-messages = await client.messages.get_channel_messages(
-    area=area,
-    channel=channel,
-)
-
-for message in messages:
-    print(message.message_id, message.text)
+messages = await client.messages.get_channel_messages(area, channel, size=20)
+if messages:
+    older = await client.messages.get_channel_messages(
+        area, channel, size=20, before_message_id=messages[-1].message_id,
+    )
 ```
 
 === "参数"
@@ -275,6 +309,7 @@ for message in messages:
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
     | `channel` | `str` | 是 | - | 频道 ID，不能为空。 |
     | `size` | `int` | 否 | `50` | 拉取条数，必须为正整数。 |
+    | `before_message_id` | `str` | 否 | `""` | 只读取这条消息之前的消息，不包含该条。 |
 
 === "返回值"
 
@@ -307,6 +342,9 @@ for message in messages:
     | `is_mention_all` | `bool` | `False` | `isMentionAll` | 是否at全体。 |
     | `sender_is_bot` | `bool` | `False` | `senderIsBot` | 发送者是否为机器人。 |
     | `sender_bot_type` | `str` | `""` | `senderBotType` | 发送者机器人类型。 |
+    | `platform` | `str` | `""` | `platform` | 发送平台。 |
+    | `version_limit` | `int` | `0` | `versionLimit` | 消息版本限制。 |
+    | `fraud_warning` | `bool` | `False` | `fraudWarning` | 是否带有风险提醒。 |
     | `style_tags` | `list[Any]` | `[]` | `styleTags` | 样式标签。 |
     | `reference_message` | `Any` | `None` | `referenceMessage` | 被引用消息对象。 |
     | `reference_message_id` | `str` | `""` | `referenceMessageId` | 被引用消息 ID。 |
@@ -314,7 +352,16 @@ for message in messages:
 
 === "说明"
 
-    `get_channel_messages()` 会把接口返回的消息项转换成 `Message` 模型。
+    频道历史和置顶消息缺少 `area` 或 `channel` 时，SDK 使用查询时传入的域和频道 ID。私信历史缺少 `channel` 时使用会话 ID。
+
+    频道历史、私信历史和置顶列表共用引用解析规则。`reference_message` 优先保留消息自带的原文，缺失时按 `reference_message_id` 从同一响应的 `referenceMessages` 中补上。服务端未返回原文时为 `None`。
+
+    ```python
+    for message in messages:
+        if message.reference_message:
+            print("引用", message.reference_message.get("text", ""))
+        print(message.text)
+    ```
 
     如果你只是想监听实时消息，通常不需要主动调用这个方法。监听消息可以使用：
 
@@ -326,7 +373,39 @@ for message in messages:
 
 ---
 
-## `top_message(message_id, channel, area, top_message=True)`
+## `get_top_messages(area, channel)`
+
+读取频道当前置顶的消息，返回 `list[Message]`。没有置顶消息时返回空列表。
+
+```python
+for message in await client.messages.get_top_messages(area, channel):
+    print(message.message_id, message.top_time, message.text)
+```
+
+---
+
+## 查询未读数
+
+| 方法 | 返回值 | 说明 |
+| --- | --- | --- |
+| `get_areas_unread(areas)` | `dict[str, list[ChannelUnread]]` | 各域内的频道未读数，`message_id` 对应接口返回的消息 ID。 |
+| `get_areas_mention_unread(areas)` | `dict[str, list[ChannelUnread]]` | 各域内未读的 @ 提醒，`has_read_time` 为上次阅读时间。 |
+| `get_system_message_unread_count()` | `int` | 当前账号的系统消息未读总数。 |
+
+`areas` 是域 ID 列表。只查一个域时传 `[area]`，直接传字符串会抛出 `TypeError`。传入空列表时返回 `{}`，不发请求。结果按域 ID 分组，每条 `ChannelUnread` 含频道 ID `channel` 和未读条数 `count`。数字形式的 ID 和阅读时间会转成字符串。
+
+```python
+unread = await client.messages.get_areas_unread([area])
+mentions = await client.messages.get_areas_mention_unread([area])
+for row in unread.get(area, []):
+    print(row.channel, row.count)
+print("未读提及", sum(row.count for row in mentions.get(area, [])))
+print("系统消息", await client.messages.get_system_message_unread_count())
+```
+
+---
+
+## `top_message(message_id, area, channel, top_message=True)`
 
 置顶或取消置顶频道消息。
 
@@ -351,8 +430,8 @@ await client.messages.top_message(
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
     | `message_id` | `str` | 是 | - | Oopz 消息 ID，不能为空。 |
-    | `channel` | `str` | 是 | - | 频道 ID，不能为空。 |
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
+    | `channel` | `str` | 是 | - | 频道 ID，不能为空。 |
     | `top_message` | `bool` | 否 | `True` | `True` 表示置顶，`False` 表示取消置顶。 |
 
 === "返回值"
@@ -370,13 +449,15 @@ await client.messages.top_message(
 
 ## Segment 发送建议
 
-使用 `Image` 时 SDK 会：
+本地图片会在发送时上传。用 [`Image(file_key=...)` 复用图片](media-service.md#复用图片)时，已有的上传结果可直接用于生成消息。
+
+发送本地图片时，SDK 会完成这些步骤。
 
 1. 读取图片输入、宽高和文件大小。
 2. 上传图片数据。
 3. 生成 Oopz 图片占位文本 `![IMAGEw{width}h{height}]({file_key})`。
 4. 生成附件列表。
-5. 与send_message()的其他文本参数合并成完整消息内容。
+5. 与 `send_message()` 的其他文本参数合并成完整消息内容。
 
 === "示例"
 
@@ -492,7 +573,7 @@ for item in items:
 
     | 参数 | 类型 | 必填 | 说明 |
     | --- | --- | --- | --- |
-    | `message_ids` | `list[str]` | 是 | Oopz 消息 ID 列表。数量必须大于 `0`，且不能超过 `50`。 |
+    | `message_ids` | `list[str]` | 是 | 非空的 Oopz 消息 ID 列表，每个 ID 都必须是非空字符串。 |
 
 === "返回值"
 
@@ -504,10 +585,6 @@ for item in items:
     | --- | --- | --- | --- | --- |
     | `message_id` | `str` | `""` | `messageId` | Oopz 消息 ID。 |
     | `emojis` | `list[MessageEmoji]` | `[]` | `emojis` | 该消息上的表情回应列表。 |
-
-=== "注意"
-
-    单次批量查询最多支持 `50` 条消息。
 
 ---
 
@@ -698,6 +775,37 @@ print(result.ok)
     - 十六进制 Unicode，例如 `0x2764`
 
     支持列表见下文 [reaction-emoji-支持列表](#reaction-emoji-支持列表) 。使用了不支持的表情会导致sdk返回ValueError异常。
+
+---
+
+## `withdraw_channel_reaction(message_id, area, channel, emoji, anchor="")`
+
+撤回本人对频道消息添加的表情反应。`anchor` 是消息作者 UID，可以省略。返回 `OperationResult`。
+
+```python
+result = await client.messages.withdraw_channel_reaction(message_id, area, channel, "👍")
+print(result.ok)
+```
+
+## `withdraw_private_reaction(message_id, channel, target, emoji, area="")`
+
+撤回本人对私信添加的表情反应。`channel` 是私信会话 ID，`target` 是对方 UID。返回 `OperationResult`。
+
+```python
+result = await client.messages.withdraw_private_reaction(message_id, session.session_id, session.uid, "👍")
+print(result.ok)
+```
+
+## `send_voice_channel_interaction(area, channel, target, interaction_sticker_ids)`
+
+向语音频道里的指定用户发送互动贴纸。`target` 是用户 UID，贴纸可传 `VoiceInteractionSticker`、贴纸 ID 字符串，或由两者组成的非空列表。返回 `OperationResult`。
+
+```python
+from oopz_sdk.models import VoiceInteractionSticker
+
+result = await bot.messages.send_voice_channel_interaction(area, channel, uid, VoiceInteractionSticker.CAKE)
+print(result.ok)
+```
 
 ---
 

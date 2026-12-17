@@ -287,6 +287,17 @@ class MessageSendResult(BaseModel):
         return cls.model_validate(data)
 
 
+class ChannelUnread(BaseModel):
+    """一个频道的未读数。普通未读附带消息 ID，提醒未读附带上次阅读时间。"""
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    channel: str
+    count: int
+    message_id: str = Field(default="", alias="messageId")
+    has_read_time: str = Field(default="", alias="hasReadTime")
+
+
 class PrivateSession(BaseModel):
     model_config = ConfigDict(coerce_numbers_to_str=True)
 

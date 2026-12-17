@@ -353,8 +353,10 @@ class OopzBot:
             event = self.parser.parse(raw)
             ctx = self._make_context(event=event)
 
-            if isinstance(event, MessageEvent) and self._should_ignore_self_message(event.message):
-                return
+            if isinstance(event, MessageEvent):
+                self.media.remember_images(event.message)
+                if self._should_ignore_self_message(event.message):
+                    return
 
             await self._emit_adapter_event(event)
 

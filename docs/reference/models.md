@@ -20,6 +20,7 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `MediaInfo`         | `oopz_sdk.models.message.MediaInfo` | 消息附带的视频/封面元信息（`previewImage` / `rawVideo`）。字段：`file_key`、`file_size`、`hash`、`url`、`width`、`height`。 |
 | `MessageSendResult` | `oopz_sdk.models.MessageSendResult` | 发送消息成功的返回值，含 `message_id` 和 `timestamp`。 |
 | `PrivateSession`    | `oopz_sdk.models.PrivateSession` | 私信会话。含 `uid`、`session_id`、`last_time`、`mute`、未读数 `unread_count` 和会话预览 `message`。 |
+| `ChannelUnread` | `oopz_sdk.models.ChannelUnread` | 频道未读统计。含 `channel`、`count`、`message_id` 和 `has_read_time`。 |
 | `Attachment`        | `oopz_sdk.models.Attachment` | 附件抽象基类。子类：`ImageAttachment` / `AudioAttachment` / `FileAttachment`。`Attachment.parse(payload)` 会按 `attachmentType` 自动派发到正确子类。 |
 | `ImageAttachment`   | `oopz_sdk.models.ImageAttachment` | 图片附件，含 `width` / `height` / `preview_file_key` / `animated`。可用 `ImageAttachment.from_manually(...)` 手动构造。 |
 | `AudioAttachment`   | `oopz_sdk.models.AudioAttachment` | 语音附件（`attachmentType=AUDIO`），额外字段 `duration`。 |
@@ -55,7 +56,7 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `fraud_warning` | `bool` | `fraudWarning` | 是否带有风险提醒。 |
 | `sender_bot_type`      | `str`               | `senderBotType`      | 机器人类型。                        |
 | `attachments`          | `list[Attachment]`  | `attachments`        | 解析后的附件列表。                     |
-| `reference_message`    | `Any`               | `referenceMessage`   | 被回复消息。                        |
+| `reference_message`    | `Any`               | `referenceMessage`   | 被回复消息的原始字典。历史消息会关联 `referenceMessages`，无原文时为 `None`。 |
 | `reference_message_id` | `str`               | `referenceMessageId` | 被回复消息 ID。                     |
 | `preview_image`        | `MediaInfo \| None`  | `previewImage`       | 视频消息的预览图。                     |
 | `raw_video`            | `MediaInfo \| None`  | `rawVideo`           | 视频消息的原始流信息。                   |
