@@ -57,7 +57,7 @@ class OopzBot:
         self._ready = False
         self._run_task: asyncio.Task | None = None
         self._stop_done: asyncio.Event | None = None
-        self._run_error: OopzAuthError | asyncio.CancelledError | None = None
+        self._run_error: Exception | asyncio.CancelledError | None = None
 
         relogin = (
             auth_relogin
@@ -432,6 +432,10 @@ class OopzBot:
                     logger.exception("处理语音鉴权错误时无法关闭连接")
 
     async def _handle_close(self, close_info: CloseInfo) -> None:
+        if self._run_task is not None and not close_info.reconnecting:
+            # 网关的致命异常会在 close 回调结束后才抛出。单独停止网关时保留其他服务。
+            error = close_info.error if self.ws._is_running else self.ws._refresh_fatal_error
+            self._run_error = self._run_error or error
         await self._mark_offline()
         payload = {
             "code": close_info.code,

@@ -47,6 +47,7 @@
 - v11 快速回复群消息默认提及发送者，支持 `at_sender=false`。好友请求上报可返回 `approve` 和 `remark`。直接调用 `set_friend_add_request` 时省略 `approve` 表示同意。申请通过后才设置备注。
 - v11 的 `set_group_ban` 省略时长时按 1800 秒请求，对应 Oopz 的 1 小时档位。直接调用和快速操作中显式传 `0` 均解除禁言。该操作默认关闭，启用后作用于整个域。
 - v12 可在 `OopzConfig` 中直接配置。正反向 WebSocket 建连后依次发送 `connect` 和 `status_update`，在线状态变化时继续上报。已上线的 Bot 停机前会发送一次离线状态。
+- 主动停机或鉴权失败无法恢复时，v12 离线 Webhook 合计最多等待 2 秒。网络断线或单独停止网关时，仍按正常流程处理上报响应。
 - v12 设置自定义 `self_id` 后，本人消息、撤回、成员查询和提及使用相同 ID，NoneBot 的 `to_me()` 可以识别对机器人的提及。
 - v12 Webhook 携带 `X-OneBot-Version` 和 `X-Impl`，按顺序执行接收端返回的 JSON 动作列表。空的 HTTP 200 和 HTTP 204 均视为确认收件。
 - v12 修复 `/status` 和 GET 动作传参。频道列表和详情补上域 ID，空语音频道返回空成员列表。自定义 `self_id` 时仍使用 Oopz 账号查询好友备注。

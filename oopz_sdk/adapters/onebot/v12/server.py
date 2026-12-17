@@ -195,7 +195,18 @@ class OneBotV12Server:
 
     async def broadcast_event(self, event: JsonDict) -> None:
         await self._broadcast_ws(event)
-        await self._broadcast_webhook(event)
+        if (
+            event.get("detail_type") == "status_update"
+            and not event["status"]["good"]
+            and self.adapter.oopz_bot.is_stopping()
+        ):
+            # 整体停机时离线上报先于退房，所有地址共用两秒。
+            try:
+                await asyncio.wait_for(self._broadcast_webhook(event), timeout=2)
+            except asyncio.TimeoutError:
+                logger.warning("OneBot v12 离线 Webhook 上报超时")
+        else:
+            await self._broadcast_webhook(event)
 
     async def _broadcast_ws(self, event: JsonDict) -> None:
         for ws in list(self._ws_clients):

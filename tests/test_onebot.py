@@ -3,6 +3,7 @@ import base64
 import json
 import socket
 import tempfile
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from oopz_sdk.adapters.onebot.v11.types import (
 )
 from oopz_sdk.adapters.onebot.v12.adapter import OneBotV12Adapter
 from oopz_sdk.adapters.onebot.v12.message import from_onebot_message, to_onebot_message
-from oopz_sdk.adapters.onebot.v12.server import OneBotV12Server
+from oopz_sdk.adapters.onebot.v12.server import OneBotV12Server, OneBotV12ServerConfig
 from oopz_sdk.adapters.onebot.v12.types import MessageRecord, MessageStore
 from oopz_sdk.adapters.onebot.v11.types import parse_oopz_timestamp as v11_timestamp
 from oopz_sdk.adapters.onebot.v12.types import parse_oopz_timestamp as v12_timestamp
@@ -1150,6 +1151,19 @@ class OneBotTest(IsolatedAsyncioTestCase):
         await asyncio.wait_for(bot.start(), 2)
         assert bot.ws.transport.connect.await_count == 2
 
+    @asynccontextmanager
+    async def _v12_webhook(self, handler):
+        app = web.Application()
+        app.router.add_post("/", handler)
+        async with TestServer(app) as target:
+            config = OneBotV12ServerConfig(
+                enable_http=False, enable_ws=False, webhook_urls=[str(target.make_url("/"))],
+            )
+            self.bot.add_adapter(self.v12, server=OneBotV12Server(self.v12, config))
+            self.bot.config.warmup_self_identity = False
+            self.bot.ws.transport = AsyncMock(closed=False)
+            yield self.bot
+
     async def test_cancel_start_rejects_actions_from_offline_webhook(self) -> None:
         waiting = asyncio.Event()
         states = []
@@ -1168,15 +1182,7 @@ class OneBotTest(IsolatedAsyncioTestCase):
             waiting.set()
             await asyncio.Event().wait()
 
-        app = web.Application()
-        app.router.add_post("/", webhook)
-        async with TestServer(app) as target:
-            server = OneBotV12Server(self.v12)
-            server.config.enable_http = server.config.enable_ws = False
-            server.config.webhook_urls = [str(target.make_url("/"))]
-            self.bot.add_adapter(self.v12, server=server)
-            self.bot.config.warmup_self_identity = False
-            self.bot.ws.transport = AsyncMock(closed=False)
+        async with self._v12_webhook(webhook):
             self.bot.ws.transport.recv.side_effect = receive
             self.bot.person.get_self_detail = AsyncMock()
             running = asyncio.create_task(self.bot.start())
@@ -1561,16 +1567,7 @@ class OneBotTest(IsolatedAsyncioTestCase):
         async def stop(message, ctx):
             await self.bot.stop()
 
-        app = web.Application()
-        app.router.add_post("/", webhook)
-        async with TestServer(app) as target:
-            server = OneBotV12Server(self.v12)
-            server.config.enable_http = server.config.enable_ws = False
-            server.config.webhook_urls = [str(target.make_url("/"))]
-            self.bot.add_adapter(self.v12, server=server)
-            self.bot.config.warmup_self_identity = False
-            self.bot.ws.transport = AsyncMock()
-            self.bot.ws.transport.closed = False
+        async with self._v12_webhook(webhook):
             self.bot.ws.transport.recv.side_effect = [
                 json.dumps({"event": 1, "body": "{}"}),
                 json.dumps({"event": 9, "body": {"data": {"messageId": "m", "person": "peer", "text": "stop"}}}),
@@ -1664,6 +1661,84 @@ class OneBotTest(IsolatedAsyncioTestCase):
             await task
         self.bot.ws.start.assert_not_awaited()
 
+    async def test_gateway_only_stop_allows_slow_offline_webhook_action(self) -> None:
+        async def webhook(request):
+            if (await request.json())["status"]["good"]:
+                return web.Response(status=204)
+            await asyncio.sleep(2.1)
+            return web.json_response([{"action": "get_version", "params": {}}])
+
+        async with self._v12_webhook(webhook):
+            self.bot.ws.transport.recv.return_value = json.dumps({"event": 1, "body": {}})
+            self.bot.on_ready(lambda ctx: self.bot.ws.stop())
+            try:
+                with patch.object(self.v12, "call_action", wraps=self.v12.call_action) as call:
+                    await asyncio.wait_for(self.bot.run(), 5)
+                    call.assert_awaited_once_with("get_version", {}, echo=None)
+            finally:
+                await self.bot.stop()
+
+    async def test_fatal_message_auth_error_marks_stopping_before_offline_webhook(self) -> None:
+        offline, release = asyncio.Event(), asyncio.Event()
+        error = OopzAuthError("expired")
+
+        async def webhook(request):
+            event = await request.json()
+            if event["detail_type"] == "status_update" and not event["status"]["good"]:
+                offline.set()
+                await release.wait()
+            return web.Response(status=204)
+
+        async with self._v12_webhook(webhook) as bot:
+            bot.ws.transport.recv.return_value = json.dumps({
+                "event": 9, "body": {"data": {"area": "a", "channel": "c", "messageId": "m", "person": "peer"}},
+            })
+            bot.on_message(AsyncMock(side_effect=error))
+            bot.voice.backend = AsyncMock()
+            running = asyncio.create_task(bot.run())
+            try:
+                await asyncio.wait_for(offline.wait(), 2)
+                assert bot.is_stopping()
+                assert (await self.v12.call_action("get_version"))["status"] == "failed"
+                with self.assertRaises(OopzAuthError) as caught:
+                    await asyncio.wait_for(running, 4)
+                assert caught.exception is error
+                bot.voice.backend.close.assert_awaited_once()
+                assert not bot.is_stopping()
+            finally:
+                release.set()
+                await asyncio.gather(running, return_exceptions=True)
+
+    async def test_slow_offline_webhook_does_not_hold_voice_open(self) -> None:
+        ready, stopped, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        states = []
+
+        async def webhook(request):
+            online = (await request.json())["status"]["good"]
+            states.append(online)
+            if not online:
+                await release.wait()
+            return web.Response(status=204)
+
+        async def gateway():
+            await self.bot._handle_ws_message(json.dumps({"event": 1, "body": "{}"}))
+            ready.set()
+            await stopped.wait()
+
+        async with self._v12_webhook(webhook):
+            self.bot.ws.start = gateway
+            self.bot.ws.stop = AsyncMock(side_effect=stopped.set)
+            self.bot.voice.backend = AsyncMock()
+            task = asyncio.create_task(self.bot.start())
+            try:
+                await asyncio.wait_for(ready.wait(), 2)
+                await asyncio.wait_for(self.bot.stop(), 4)
+                await task
+                self.bot.voice.backend.close.assert_awaited_once()
+                assert states == [True, False]
+            finally:
+                release.set()
+
     async def test_heartbeat_during_offline_webhook_cannot_trigger_ready(self) -> None:
         states = []
         ready, stopped = asyncio.Event(), asyncio.Event()
@@ -1680,15 +1755,7 @@ class OneBotTest(IsolatedAsyncioTestCase):
         async def on_ready(ctx):
             ready.set()
 
-        app = web.Application()
-        app.router.add_post("/", webhook)
-        async with TestServer(app) as target:
-            server = OneBotV12Server(self.v12)
-            server.config.enable_http = server.config.enable_ws = False
-            server.config.webhook_urls = [str(target.make_url("/"))]
-            self.bot.add_adapter(self.v12, server=server)
-            self.bot.config.warmup_self_identity = False
-            self.bot.ws.transport = AsyncMock(closed=False)
+        async with self._v12_webhook(webhook):
 
             async def gateway():
                 await self.bot._handle_ws_message(json.dumps({"event": 1, "body": "{}"}))

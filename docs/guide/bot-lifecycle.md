@@ -42,11 +42,11 @@ asyncio.run(main())
 
 业务回调中调用 `await bot.stop()` 后，Bot 会跳过同一事件尚未执行的业务回调和后续分发阶段。例如，在 `ready` 或 `raw_event` 中停机，当前消息不会再交给 `on_message`。在 `reconnect` 中停机，Bot 会取消本次重连。离线、关闭和错误通知仍会分发。
 
-消息回调里也可以直接调用 `await bot.stop()`。已上线的 OneBot v12 会先发送一次离线状态，再关闭连接和 Webhook。停机期间收到的心跳不会再次触发 `ready`。
+消息回调里也可以直接调用 `await bot.stop()`。已上线的 OneBot v12 会先发送一次离线状态，再关闭连接和 Webhook。所有离线 Webhook 合计最多等待 2 秒，超时后继续退房和关闭服务。停机期间收到的心跳不会再次触发 `ready`。
 
 调用 `bot.stop()` 或取消 `bot.start()` 任务后，清理期间 `bot.is_stopping()` 返回 `True`。OneBot 服务开始关闭前仍可查询 `get_status`，其他动作返回 `bot is stopping`。服务开始关闭后，在等待 WebSocket 关闭握手期间收到的 HTTP 动作请求返回 503。同一适配器服务在关闭期间重新启动时，会等旧监听端口释放后再启动。
 
-如果程序需要先停收网关消息、等已接收的命令处理完，可以在网关运行期间调用 `await bot.ws.stop()`。这会让 `bot.run()` 返回并将网关标记为离线，REST、语音和适配器仍可使用。处理完剩余命令后再调用 `await bot.stop()` 释放这些资源。
+如果程序需要先停收网关消息、等已接收的命令处理完，可以在网关运行期间调用 `await bot.ws.stop()`。网关离线后，REST、语音和适配器仍可使用。此时和网络断线一样，v12 会等待离线 Webhook 响应并处理返回的动作，整体停机的 2 秒时限不适用。等 `bot.run()` 返回并处理完剩余命令后，再调用 `await bot.stop()` 释放资源。
 
 如果用 `asyncio.create_task(bot.start())` 启动 Bot，取消任务后要等待它退出。SDK 会停止凭据续期并释放连接，随后可以再次调用同一个 Bot 的 `start()`。直接使用 `OopzWSClient` 时也可以这样重启。取消连接任务后，关闭回调中的 `reconnecting` 为 `False`。
 
