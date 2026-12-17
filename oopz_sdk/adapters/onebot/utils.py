@@ -164,19 +164,6 @@ def model_to_userinfo_extra(model: models.UserInfo) -> dict[str, Any]:
     return extra
 
 
-def model_to_userinfo_dict(
-    user_id: str,
-    model: models.UserInfo,
-    nickname_dict: Mapping[str, str],
-) -> dict[str, Any]:
-    return {
-        "user_id": model.uid or user_id,
-        "user_name": model.name,
-        "user_displayname": nickname_dict.get(user_id, ""),
-        "extra": model_to_userinfo_extra(model),
-    }
-
-
 def model_to_profile_extra(profile: models.Profile) -> dict[str, Any]:
     return profile.model_dump(include={
         "area_avatar", "area_max_num", "area_name", "avatar", "avatar_frame",

@@ -10,7 +10,7 @@ from uuid import uuid4
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.models.event import HeartbeatEvent, ServerIdEvent
 from oopz_sdk.version import __version__
-from ..utils import InvalidSegment, model_to_userinfo_dict, model_to_profile_extra, require_success
+from ..utils import InvalidSegment, model_to_userinfo_extra, model_to_profile_extra, require_success
 from .event import to_onebot_event
 from .message import from_onebot_message
 from .types import (
@@ -59,8 +59,10 @@ class OneBotV12Adapter:
     ) -> None:
         self.oopz_bot = oopz_bot
         self.platform = platform
-        self.self_id = self_id or oopz_bot.config.person_uid
+        self.person_uid = oopz_bot.config.person_uid
+        self.self_id = self_id or self.person_uid
         self.self_info: OneBotSelf = {"platform": platform, "user_id": self.self_id}
+        self._self_alias = {self.self_id: self.person_uid}
 
         self.store = MessageStore(db_path, version=12)
         self._event_sinks: list[EventSink] = []
@@ -122,7 +124,7 @@ class OneBotV12Adapter:
             event,
             self_info=self.self_info,
             store=self.store,
-            person_uid=self.oopz_bot.config.person_uid,
+            person_uid=self.person_uid,
         )
 
         return await self._publish(payload)
@@ -208,9 +210,16 @@ class OneBotV12Adapter:
     async def cleanup_message_mapping(self, params: Mapping[str, Any]) -> JsonDict:
         return {"deleted": self.store.cleanup(params.get("older_than_seconds"))}
 
+    def _resolve_user_id(self, params: Mapping[str, Any]) -> str:
+        user_id = require_str(params, "user_id")
+        return self._self_alias.get(user_id, user_id)
+
+    def _user_id(self, uid: str) -> str:
+        return self.self_id if uid == self.person_uid else uid
+
     async def send_message(self, params: Mapping[str, Any]) -> JsonDict:
         detail_type = require_str(params, "detail_type")
-        parts = from_onebot_message(params.get("message", ""))
+        parts = from_onebot_message(params.get("message", ""), self_alias=self._self_alias)
         if not any(parts.parts):
             raise ValueError("message cannot be empty")
         reference = parts.reference_message_id
@@ -224,7 +233,7 @@ class OneBotV12Adapter:
         messages = self.oopz_bot.messages
         area = target = ""
         if detail_type == "private":
-            target = require_str(params, "user_id")
+            target = self._resolve_user_id(params)
             channel = (await messages.open_private_session(target)).session_id
             result = await messages.send_private_message(
                 *parts.parts, channel=channel, target=target,
@@ -244,7 +253,7 @@ class OneBotV12Adapter:
         else:
             raise ValueError(f"unsupported detail_type: {detail_type!r}")
 
-        author = self.oopz_bot.config.person_uid
+        author = self.person_uid
         message_id = make_ob_message_id(
             oopz_message_id=result.message_id, detail_type=detail_type,
             area=area, channel=channel, target=self.self_id if target else "", user_id=author,
@@ -279,7 +288,7 @@ class OneBotV12Adapter:
             result = await self.oopz_bot.messages.recall_private_message(
                 message_id=record.oopz_message_id,
                 channel=record.channel,
-                target=record.target or require_str(params, "user_id"),
+                target=record.target or self._resolve_user_id(params),
                 area=record.area or None,
             )
         else:
@@ -309,16 +318,16 @@ class OneBotV12Adapter:
 
     async def _user_remarks(self) -> dict[str, str]:
         person = self.oopz_bot.person
-        names = await person.get_person_remark_name(self.oopz_bot.config.person_uid)
+        names = await person.get_person_remark_name(self.person_uid)
         return {item.uid: item.remark_name for item in names.user_remark_names}
 
     async def get_user_info(self, params: Mapping[str, Any]) -> JsonDict:
-        user_id = require_str(params, "user_id")
+        user_id = self._resolve_user_id(params)
         remarks = await self._user_remarks()
         profile = await self.oopz_bot.person.get_person_detail_full(uid=user_id)
 
         return {
-            "user_id": user_id,
+            "user_id": self._user_id(user_id),
             "user_name": profile.name,
             "user_displayname": "",
             "user_remark": remarks.get(user_id, ""),
@@ -429,7 +438,7 @@ class OneBotV12Adapter:
 
     async def get_guild_member_info(self, params: Mapping[str, Any]) -> JsonDict:
         guild_id = require_str(params, "guild_id")
-        user_id = require_str(params, "user_id")
+        user_id = self._resolve_user_id(params)
 
         nickname_dict = await self.oopz_bot.areas.get_user_area_nicknames(
             area=guild_id,
@@ -438,7 +447,7 @@ class OneBotV12Adapter:
         user_name = await self.oopz_bot.person.get_person_detail_full(uid=user_id)
 
         return {
-            "user_id": user_id,
+            "user_id": self._user_id(user_id),
             "user_name": user_name.name,
             "user_displayname": nickname_dict.get(user_id, ""),
             "extra": model_to_profile_extra(user_name),
@@ -535,10 +544,18 @@ class OneBotV12Adapter:
         )
         require_success(result, "set_channel_name failed")
 
+    def _channel_member(self, uid: str, model: models.UserInfo, nicknames: Mapping[str, str]) -> JsonDict:
+        return {
+            "user_id": self._user_id(model.uid or uid),
+            "user_name": model.name,
+            "user_displayname": nicknames.get(uid, ""),
+            "extra": model_to_userinfo_extra(model),
+        }
+
     async def get_channel_member_info(self, params: Mapping[str, Any]) -> JsonDict:
         guild_id = require_str(params, "guild_id")
         channel_id = require_str(params, "channel_id")
-        user_id = require_str(params, "user_id")
+        user_id = self._resolve_user_id(params)
 
         model: models.UserInfo = await self.oopz_bot.person.get_person_info(user_id)
         nickname_dict = await self.oopz_bot.areas.get_user_area_nicknames(
@@ -546,7 +563,7 @@ class OneBotV12Adapter:
             uids=[user_id],
         )
 
-        data = model_to_userinfo_dict(user_id, model, nickname_dict)
+        data = self._channel_member(user_id, model, nickname_dict)
         data["guild_id"] = guild_id
         data["channel_id"] = channel_id
         return data
@@ -562,4 +579,4 @@ class OneBotV12Adapter:
         uids = [member.uid for member in members]
         users = await self.oopz_bot.person.get_person_infos_batch(uids)
         nicknames = await self.oopz_bot.areas.get_user_area_nicknames(area=guild_id, uids=uids)
-        return [model_to_userinfo_dict(user.uid, user, nicknames) for user in users]
+        return [self._channel_member(user.uid, user, nicknames) for user in users]

@@ -706,6 +706,36 @@ class OneBotTest(IsolatedAsyncioTestCase):
         for call in person._request_data.await_args_list:
             assert call.kwargs["params"] == {"uid": self.bot.config.person_uid}
 
+    async def test_v12_self_mention_and_lookup_use_the_same_account(self) -> None:
+        uid = self.bot.config.person_uid
+        adapter = self.v12
+        event = await adapter.emit_event(MessageEvent(event_name="message", event_type=9, message=Message(
+            area="a", channel="c", sender_id="peer", message_id="m",
+            text=f"(met){uid}(met) ping (met)other(met)",
+            mention_list=[{"person": uid}, {"person": "other"}],
+        )))
+        me = event["self"]["user_id"]
+        assert event["message"][0]["data"]["user_id"] == me == "me"
+        assert event["message"][-1]["data"]["user_id"] == "other"
+        assert event["user_id"] == "peer"
+        req = self.bot.messages._request_data = AsyncMock(return_value={"messageId": "reply"})
+        await adapter.send_message({
+            "detail_type": "channel", "guild_id": "a", "channel_id": "c", "message": event["message"],
+        })
+        sent = req.await_args.kwargs["body"]["message"]
+        assert [item["person"] for item in sent["mentionList"]] == [uid, "other"]
+        assert f"(met){uid}(met)" in sent["text"]
+        self.bot.person.get_person_detail_full = AsyncMock(return_value=Profile(uid=uid, name="bot"))
+        self.bot.person.get_person_remark_name = AsyncMock(return_value=SimpleNamespace(user_remark_names=[]))
+        result = await adapter.get_user_info({"user_id": me})
+        assert result["user_id"] == me
+        self.bot.person.get_person_detail_full.assert_awaited_once_with(uid=uid)
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid=uid))
+        self.bot.areas.get_user_area_nicknames = AsyncMock(return_value={uid: "bot"})
+        member = await adapter.get_channel_member_info({"guild_id": "a", "channel_id": "c", "user_id": me})
+        assert (member["user_id"], member["user_displayname"]) == (me, "bot")
+        self.bot.person.get_person_info.assert_awaited_once_with(uid)
+
     async def test_v12_default_account_uses_person_uid(self) -> None:
         uid = self.bot.config.person_uid
         adapter = OneBotV12Adapter(self.bot, "", db_path=self.root / "login.db")
@@ -863,7 +893,8 @@ class OneBotTest(IsolatedAsyncioTestCase):
             messageId="m", person=self.bot.config.person_uid,
         ))
         assert deleted["detail_type"] == "channel_message_delete"
-        assert deleted["user_id"] == self.bot.config.person_uid
+        assert event["user_id"] == deleted["user_id"] == self.v12.self_id
+        assert deleted["extra"]["oopz_user_id"] == self.bot.config.person_uid
         assert deleted["operator_id"] == ""
         assert deleted["guild_id"] == "a" and deleted["channel_id"] == "c"
         assert event["message_id"] == sent["message_id"] == deleted["message_id"]
@@ -885,7 +916,8 @@ class OneBotTest(IsolatedAsyncioTestCase):
         }))
         assert sent["message_id"] == edit["message_id"] == private_notice["message_id"]
         assert private_notice["extra"]["oopz_target_id"] == "peer"
-        assert private_notice["user_id"] == self.bot.config.person_uid
+        assert edit["user_id"] == private_notice["user_id"] == self.v12.self_id
+        assert private_notice["extra"]["oopz_user_id"] == self.bot.config.person_uid
         assert channel_notice["message_id"] == channel["message_id"]
         assert channel_notice["user_id"] == "other"
 

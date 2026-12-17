@@ -22,135 +22,81 @@ def to_onebot_event(
     """
     Oopz Event -> OneBot v12 Event。
     """
-    person_uid = person_uid or self_info["user_id"]
-    if isinstance(event, MessageEvent):
-        return _message_event(event, self_info=self_info, store=store, person_uid=person_uid)
-
-    if isinstance(event, MessageDeleteEvent):
-        return _message_delete_event(
-            event, self_info=self_info, store=store, person_uid=person_uid,
-        )
-
+    if isinstance(event, (MessageEvent, MessageDeleteEvent)):
+        return _message_event(event, self_info=self_info, store=store, person_uid=person_uid or self_info["user_id"])
     if isinstance(event, ChannelCreateEvent):
         return _create_channel_event(event, self_info=self_info)
-
     if isinstance(event, ChannelDeleteEvent):
         return _delete_channel_event(event, self_info=self_info)
-
     if isinstance(event, Event):
         return _generic_event(event, self_info=self_info)
-
     return _unknown_event(event, self_info=self_info)
 
 
 def _message_event(
-    event: MessageEvent,
+    event: MessageEvent | MessageDeleteEvent,
     *,
     self_info: OneBotSelf,
     store: MessageStore,
     person_uid: str,
 ) -> JsonDict:
-    msg = event.message
+    if isinstance(event, MessageEvent):
+        msg = event.message
+        private = event.is_private
+        author = msg.sender_id
+        timestamp = parse_oopz_timestamp(msg.timestamp)
+    else:
+        msg = event
+        private = event.event_type == EVENT_PRIVATE_MESSAGE_DELETE
+        author = event.person
+        timestamp = time.time()
 
-    detail_type = "private" if event.is_private else "channel"
-    area = "" if event.is_private else msg.area
-    author = msg.sender_id or store.get_author(msg.message_id, detail_type, area, msg.channel)
-
+    # 原消息、编辑和撤回共用同一套定位信息，只在上报时替换本人的 UID。
+    detail_type = "private" if private else "channel"
+    area = "" if private else msg.area
+    author = author or store.get_author(msg.message_id, detail_type, area, msg.channel)
     ob_message_id = make_ob_message_id(
-        oopz_message_id=msg.message_id,
-        detail_type=detail_type,
-        area=area,
-        channel=msg.channel,
-        # 私信 ID 按机器人和会话生成，收件人另存。
-        target=self_info["user_id"] if event.is_private else "",
-        user_id=author,
+        oopz_message_id=msg.message_id, detail_type=detail_type, area=area, channel=msg.channel,
+        target=self_info["user_id"] if private else "", user_id=author,
     )
-
-    target = ""
-    if event.is_private:
-        target = msg.target or private_recipient(store, ob_message_id, author, person_uid)
-    timestamp = parse_oopz_timestamp(msg.timestamp)
-    store.save(
-        MessageRecord(
-            ob_message_id=ob_message_id,
-            oopz_message_id=msg.message_id,
-            detail_type=detail_type,
-            area=area,
-            channel=msg.channel,
-            target=target,
-            user_id=author,
-            created_at=timestamp,
-            raw=event.raw,
-        )
-    )
-
-    segments = to_onebot_message(msg)
+    self_alias = {person_uid: self_info["user_id"]}
     payload: JsonDict = {
         "id": _event_id(event),
         "self": self_info,
         "time": timestamp,
-        "type": "message",
-        "detail_type": detail_type,
         "sub_type": "",
         "message_id": ob_message_id,
-        "message": segments,
-        "alt_message": alt_message(segments),
-        "user_id": author,
+        "user_id": self_alias.get(author, author),
         "original_message_id": msg.message_id,
         "original_event_name": event.event_name,
         "original_event_type": event.event_type,
     }
+    if not private:
+        payload.update(guild_id=area, channel_id=msg.channel)
 
-    if detail_type == "channel":
-        payload["guild_id"] = msg.area
-        payload["channel_id"] = msg.channel
-
-    return payload
-
-
-def _message_delete_event(
-    event: MessageDeleteEvent,
-    *,
-    self_info: OneBotSelf,
-    store: MessageStore,
-    person_uid: str,
-) -> JsonDict:
-    private = event.event_type == EVENT_PRIVATE_MESSAGE_DELETE
-    detail_type = "private" if private else "channel"
-    area = "" if private else event.area
-    author = event.person or store.get_author(event.message_id, detail_type, area, event.channel)
-    ob_message_id = make_ob_message_id(
-        oopz_message_id=event.message_id,
-        detail_type=detail_type,
-        area=area,
-        channel=event.channel,
-        target=self_info["user_id"] if private else "",
-        user_id=author,
-    )
-    payload: JsonDict = {
-        "id": _event_id(event),
-        "self": self_info,
-        "time": time.time(),
-        "type": "notice",
-        "detail_type": f"{detail_type}_message_delete",
-        "sub_type": "",
-        "message_id": ob_message_id,
-        "original_message_id": event.message_id,
-        "user_id": author,
-        "original_event_name": event.event_name,
-        "original_event_type": event.event_type,
-        "extra": {
+    if isinstance(event, MessageDeleteEvent):
+        extra = {
             "oopz_channel_id": event.channel,
             "oopz_user_id": author,
             "oopz_message_id": event.message_id,
-        },
-    }
+        }
+        if private:
+            extra["oopz_target_id"] = private_recipient(store, ob_message_id, author, person_uid)
+        else:
+            extra["oopz_area_id"] = area
+            payload["operator_id"] = ""  # Oopz 只提供原作者。
+        payload.update(type="notice", detail_type=f"{detail_type}_message_delete", extra=extra)
+        return payload
+
+    target = ""
     if private:
-        payload["extra"]["oopz_target_id"] = private_recipient(store, ob_message_id, author, person_uid)
-    else:
-        # Oopz 只提供原作者，未提供撤回操作人。
-        payload.update(guild_id=area, channel_id=event.channel, operator_id="")
-        payload["extra"]["oopz_area_id"] = area
+        target = event.message.target or private_recipient(store, ob_message_id, author, person_uid)
+    store.save(MessageRecord(
+        ob_message_id=ob_message_id, oopz_message_id=msg.message_id, detail_type=detail_type,
+        area=area, channel=msg.channel, target=target, user_id=author, created_at=timestamp, raw=event.raw,
+    ))
+    segments = to_onebot_message(event.message, self_alias=self_alias)
+    payload.update(type="message", detail_type=detail_type, message=segments, alt_message=alt_message(segments))
     return payload
 
 

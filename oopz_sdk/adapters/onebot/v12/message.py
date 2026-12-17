@@ -9,7 +9,9 @@ from .types import SendParts
 from ..utils import InvalidSegment, id_text, image_from_data, image_to_data, segment_fields
 
 
-def to_onebot_message(oopz_message: Message) -> list[dict[str, Any]]:
+def to_onebot_message(
+    oopz_message: Message, *, self_alias: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """将 Oopz 消息段转换为 OneBot v12 消息段。"""
     segments: list[dict[str, Any]] = []
     for seg in oopz_message.segments:
@@ -17,7 +19,8 @@ def to_onebot_message(oopz_message: Message) -> list[dict[str, Any]]:
             if seg.text:
                 segments.append({"type": "text", "data": {"text": seg.text}})
         elif isinstance(seg, Mention):
-            segments.append({"type": "mention", "data": {"user_id": seg.person}})
+            uid = self_alias.get(seg.person, seg.person) if self_alias else seg.person
+            segments.append({"type": "mention", "data": {"user_id": uid}})
         elif isinstance(seg, MentionAll):
             segments.append({"type": "mention_all", "data": {}})
         elif isinstance(seg, Image):
@@ -40,7 +43,9 @@ def _segments(message: list[Mapping[str, Any]]) -> Iterator[tuple[str, Mapping[s
         yield kind, data
 
 
-def from_onebot_message(message: str | list[Mapping[str, Any]]) -> SendParts:
+def from_onebot_message(
+    message: str | list[Mapping[str, Any]], *, self_alias: Mapping[str, str] | None = None,
+) -> SendParts:
     """
     OneBot v12 message -> Oopz send_message(*parts) 参数。
     """
@@ -73,6 +78,8 @@ def from_onebot_message(message: str | list[Mapping[str, Any]]) -> SendParts:
             user_id = id_text(data.get("user_id") or data.get("qq") or data.get("id"))
             if not user_id:
                 raise InvalidSegment("mention requires user_id")
+            if self_alias:
+                user_id = self_alias.get(user_id, user_id)
             parts.append(Mention(user_id).to_message_text())
             mentions.append(user_id)
             continue
