@@ -31,6 +31,11 @@ def create_voice_backend(config) -> NativeVoiceTransport | BrowserVoiceTransport
     )
 
 
+class _PendingPlay:
+    # 后续切歌取消时，后端快照已经确认了当前音轨，迟到的广播只返回调用结果。
+    observed = False
+
+
 class Voice(BaseService):
     """管理语音频道、播放和当前房间的后台任务。"""
 
@@ -44,11 +49,12 @@ class Voice(BaseService):
         self._joining: asyncio.Task[models.ChannelSign] | None = None
         self._join_generation = 0
         self._entering: tuple[str, str] | None = None
+        self._confirmed_entry: tuple[str, str] | None = None
         self._departed: tuple[str, str] | None = None
         self._preparing: asyncio.Task | None = None
         self._room_tasks: set[asyncio.Task] = set()
         self._playing_duration: float | None = None
-        self._pending_plays: list[object] = []
+        self._pending_plays: list[_PendingPlay] = []
 
     @property
     def current_sign(self) -> models.ChannelSign | None:
@@ -95,7 +101,7 @@ class Voice(BaseService):
                 if self._departed:
                     # 入房请求失败，原频道的连接也已断开。
                     await self._disconnect(*self._departed)
-                elif self._current_channel and self._current_sign is None:
+                elif self._confirmed_entry or (self._current_channel and self._current_sign is None):
                     # Oopz 确认入房后，连接失败或调用方取消都要退出频道。
                     await self._leave_room()
             except Exception:
@@ -163,6 +169,7 @@ class Voice(BaseService):
     async def _set_room(self, area: str | None = None, channel: str | None = None) -> None:
         self._reset_playback()
         # 等待旧回调退出前先切换频道，期间收到的移出通知仍能中断新连接。
+        self._confirmed_entry = None
         self._departed = None
         self._current_sign = None
         self._current_area, self._current_channel = area, channel
@@ -185,7 +192,11 @@ class Voice(BaseService):
     async def _leave_room(self, *, close: bool = False) -> None:
         area, channel = self._current_area, self._current_channel
         must_leave = area and channel and not self._departed
-        if must_leave and self._current_sign is not None and self._config.voice_backend == "native":
+        if self._confirmed_entry:
+            # 换房期间平台可能已进入新频道，语音后端仍连着旧频道。
+            area, channel = self._confirmed_entry
+            must_leave = True
+        elif must_leave and self._current_sign is not None and self._config.voice_backend == "native":
             # 在下一次轮询前停机时，已断开的连接也可能被其他设备接管。
             must_leave = await self.backend.get_state() != "idle"
         first_error = None
@@ -235,19 +246,24 @@ class Voice(BaseService):
         if self._config.person_uid not in event.persons:
             return
         area, channel = event.area, event.channel
-        current = (self._current_area, self._current_channel)
+        # 入房响应返回前，平台可能已将账号从目标频道移回原频道。
+        current = self._confirmed_entry or (self._current_area, self._current_channel)
         if event.event_name == "voice.enter":
+            if (area, channel) == self._entering:
+                self._confirmed_entry = self._entering
+                if self._current_channel and current != self._entering:
+                    self._departed = current
+                return
             if (area, channel) == current:
                 return
             area, channel = event.from_area or event.area, event.from_channel
         if (area, channel) == self._entering:
             # 已从目标频道移出，即使入房响应还在路上也不能开始推流。
+            self._confirmed_entry = None
             self._cancel_join()
         elif (area, channel) != current:
             return
-        elif self._entering and (
-            event.event_name == "voice.leave" or (event.area, event.channel) == self._entering
-        ):
+        elif self._entering and event.event_name == "voice.leave":
             # 主动换房时，离开旧频道的推送可能先于 enter_channel 的响应。
             self._departed = (area, channel)
             return
@@ -340,7 +356,7 @@ class Voice(BaseService):
             return await self._prepare_play(request, in_browser=True)
         self._cancel_preparation()
         # 后端发布音轨后还要广播状态，播放结果可能乱序返回。
-        pending = object()
+        pending = _PendingPlay()
         self._pending_plays.append(pending)
         result = None
         try:
@@ -348,15 +364,22 @@ class Voice(BaseService):
         finally:
             if pending not in self._pending_plays:
                 result = {"ok": False, "error": "superseded"}
+            elif pending.observed:
+                self._pending_plays.remove(pending)
             else:
+                index = self._pending_plays.index(pending)
                 published = result is not None and result["ok"]
-                if published or await self.backend.get_state() == "joined":
+                status = None if published else await self.backend.get_status()
+                if status is None or status["state"] == "joined":
                     # 旧音轨已被移除，迟到的播放结果不能恢复它的结束通知。
-                    del self._pending_plays[:self._pending_plays.index(pending) + 1]
+                    del self._pending_plays[:index + 1]
                     self._playing_duration = result["duration"] if published else None
                 else:
-                    # 解码失败时旧音轨仍在播放。
-                    self._pending_plays.remove(pending)
+                    self._pending_plays.pop(index)
+                    if result is None and status["hasTrack"]:
+                        self._playing_duration = status["duration"]
+                        for earlier in self._pending_plays[:index]:
+                            earlier.observed = True
         return result
 
     async def _notify_play_end(self, event: models.VoicePlayEndEvent) -> None:
@@ -386,7 +409,9 @@ class Voice(BaseService):
                     await self._set_room()
                     await self._notify_disconnected(area, channel)
                     return
-                if state == "joined" and self._playing_duration is not None and not self._pending_plays:
+                if state == "joined" and self._playing_duration is not None:
+                    if any(not play.observed for play in self._pending_plays):
+                        continue
                     ended = models.VoicePlayEndEvent(
                         area=area, channel=channel, duration=self._playing_duration,
                     )

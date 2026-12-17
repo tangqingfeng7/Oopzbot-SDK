@@ -25,18 +25,19 @@ async def main(sources: list[str]) -> None:
 
     async def play_queue():
         await ready.wait()
-        await bot.voice.join(area=area, channel=channel)
+        try:
+            await asyncio.wait_for(bot.voice.join(area=area, channel=channel), timeout=30)
+        except asyncio.TimeoutError:
+            print("语音入房超时，停止播放队列")
+            return
         for source in sources:
             if source.startswith(("http://", "https://")):
                 result = await bot.voice.play_url(source)
             else:
                 result = await bot.voice.play_file(source)
             if not result["ok"]:
-                if result["error"] == "not joined":
-                    print("语音连接已断开，停止播放队列")
-                    return
-                if result["error"] == "superseded":
-                    print("播放已取消，停止播放队列")
+                if result["error"] in ("not joined", "superseded"):
+                    print("语音连接已断开或播放已取消，停止播放队列")
                     return
                 raise RuntimeError(result["error"])
             print("正在播放", source)

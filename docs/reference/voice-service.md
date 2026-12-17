@@ -73,7 +73,7 @@ async def on_voice_event(ctx, event):
     events.put_nowait(event)
 
 async def play_queue(sources):
-    sign = await bot.voice.join(area=area, channel=channel)
+    sign = await asyncio.wait_for(bot.voice.join(area=area, channel=channel), timeout=30)
     try:
         for source in sources:
             if source.startswith(("http://", "https://")):
@@ -105,6 +105,8 @@ async def stop_queue(player):
 
 原生后端下载下一首时，上一首仍可自然播完并触发通知。两种后端的 `play_url()` 在停播、切歌或离房中止下载时返回 `{"ok": False, "error": "superseded"}`。直接取消调用任务时，`play_url()` 会抛出 `asyncio.CancelledError`。浏览器后端也会中止这次播放，下载完成后不会自动出声。
 
+原生后端发布音轨后还要广播语音状态。切歌时取消等待，若下一首还在解码，原音轨继续播放。若下一首已经发布，新音轨继续播放。自然结束时，`voice.play_end` 报告实际播放的音轨时长，无需等待上一首的状态广播返回。若要立即停播，调用 `await bot.voice.stop()`。
+
 也可以在 `@bot.on_voice_play_end` 回调里直接调用 `await bot.voice.play_url(url)`。退房、换房或连接终止时，SDK 会取消原频道仍在等待下一首的回调。下载期间连接终止也会触发 `voice.disconnected`。
 
 播完回调可直接调用 `join()` 换房，也可先 `leave()` 再 `join()`。两种写法都可以用 `asyncio.wait_for()` 设置超时。换房成功后，从外部离开新房间会取消仍在执行的回调。若平台拒绝换房且原房间仍在线，离开原房间时会取消该回调。
@@ -119,11 +121,11 @@ async def stop_queue(player):
 
 订阅所在域后，两种后端都会处理本账号被移出当前频道的 `voice.leave` 和被移到其他频道的 `voice.enter`，停止原频道的播放和身份心跳，并触发一次 `voice.disconnected`。
 
-主动换房或重进同一频道时，旧连接在入房请求期间断开，SDK 会等待请求结果。入房成功后继续使用新连接，入房请求失败时才通知旧连接已断开。旧回调尚在清理时重新入房成功，也不会再收到旧连接的断线通知。
+主动换房或重进同一频道时，旧连接在入房请求期间断开，SDK 会等待请求结果。入房成功后继续使用新连接。若网关已确认换房，但入房接口随后失败，SDK 会退出新频道，并向原频道的播放队列报告断线。旧回调尚在清理时重新入房成功，也不会再收到旧连接的断线通知。
 
 示例在每次 `ready` 时订阅当前域，已启用 `auto_subscribe_joined_areas` 时可省略这一步。两首歌之间断线时，下一次播放可能先返回 `not joined`，队列会直接退出。
 
-SDK 先停止原频道的推流并通知播放队列，再把域事件转发给 OneBot。若 Oopz 已确认入房，连接 Agora 或绑定身份期间又收到移出或切换通知，`join()` 会抛出 `OopzConnectionError`。
+SDK 先停止原频道的推流并通知播放队列，再把域事件转发给 OneBot。若 Oopz 已确认入房，但在 `join()` 完成前又将账号移出目标频道，`join()` 会抛出 `OopzConnectionError`。即使账号被移回原频道，SDK 也不会使用迟到的签名重新连接目标频道。
 
 中断的音频没有 `voice.play_end` 通知。上面的示例将两种事件送入同一队列，自然播完时播放下一首，连接中断时退出循环。异常离房后 SDK 不再按 UID 发起退房请求，避免把接管语音的设备踢出频道。
 
@@ -133,7 +135,9 @@ SDK 先停止原频道的推流并通知播放队列，再把域事件转发给 
 
 ## 退出语音频道
 
-`bot.voice.current_sign` 在入房后为 `ChannelSign`，离开后为 `None`。如果 Oopz 已确认入房，但连接 Agora 或绑定身份时失败、超时或被取消，SDK 会请求退出该频道，并将原异常传给调用方。
+`bot.voice.current_sign` 在语音连接建立后为 `ChannelSign`，离开后为 `None`。订阅域事件后，本账号的 `voice.enter` 可能先于入房接口响应到达。此时即使还没拿到签名，取消、超时或停机也会退出已确认的目标频道。已收到移出通知时，SDK 不会重复退房。
+
+入房接口成功后，如果连接 Agora 或绑定身份失败、超时或被取消，SDK 会请求退出该频道，并将原异常传给调用方。
 
 `await bot.voice.stop()` 停止播放和下载，保留语音连接。`await bot.voice.leave()` 会退出频道。入房期间调用 `leave()` 或 `close()` 会中断正在进行的 `join()`，调用方收到 `OopzConnectionError`。
 
@@ -143,7 +147,7 @@ SDK 先停止原频道的推流并通知播放队列，再把域事件转发给 
 
 主动退房时，若 Oopz 返回操作失败，`leave()`、`close()` 或 `bot.stop()` 会抛出 `OopzApiError`。入房遇到鉴权失败时，即使同时退房或换房，调用方仍会收到原来的 `OopzAuthError`。清理后端和退出频道都失败时，SDK 抛出先发生的异常，后续错误写入日志。本地房间信息仍会清空，`current_sign` 只表示本地状态。
 
-设置登录环境变量、`OOPZ_AREA_ID` 和 `OOPZ_VOICE_CHANNEL_ID` 后，可在仓库根目录运行 `examples/voice_join_and_play.py`。参数可以混用本地音频路径和音频 URL。播放期间按 Ctrl+C 会取消队列并退出语音频道。
+设置登录环境变量、`OOPZ_AREA_ID` 和 `OOPZ_VOICE_CHANNEL_ID` 后，可在仓库根目录运行 `examples/voice_join_and_play.py`。参数可以混用本地音频路径和音频 URL。示例给入房设置了 30 秒超时。播放期间按 Ctrl+C 会取消队列并退出语音频道。
 
 ```bash
 python examples/voice_join_and_play.py song1.mp3 song2.mp3
