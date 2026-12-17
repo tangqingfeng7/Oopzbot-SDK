@@ -225,4 +225,16 @@ config = OopzConfig(
 
 ## OneBot 配置
 
-详见 [OneBot 适配](../adapters/index.md)。
+创建 Bot 前，传入 `onebot_v11` 或 `onebot_v12`。两个版本默认都关闭，也可以同时启用。
+
+```python
+from oopz_sdk import OneBotV11Config, OneBotV12Config, OopzBot, OopzConfig
+
+config = OopzConfig.from_env(
+    onebot_v11=OneBotV11Config(enabled=True, port=6700),
+    onebot_v12=OneBotV12Config(enabled=True, port=6727),
+)
+bot = OopzBot(config)
+```
+
+服务随 Bot 启停。只在进程内调用适配器时，设置对应版本的 `auto_start_server=False`。连接地址和示例见 [OneBot 适配](../adapters/onebot/index.md)。

@@ -5,12 +5,14 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Mapping, TypedDict
+from typing import Any, Literal, TypedDict
 
 from oopz_sdk.models.message import MentionInfo
 
+from ..utils import ActionResponse, failed, ok, parse_oopz_timestamp, require_str
 
 JsonDict = dict[str, Any]
 DetailType = Literal["private", "channel", "group"]
@@ -19,14 +21,6 @@ DetailType = Literal["private", "channel", "group"]
 class OneBotSelf(TypedDict):
     platform: str
     user_id: str
-
-
-class ActionResponse(TypedDict, total=False):
-    status: str
-    retcode: int
-    data: Any
-    message: str
-    echo: Any
 
 
 @dataclass(slots=True)
@@ -66,9 +60,7 @@ class MessageRecord:
 class MessageStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
         if db_path is None:
-            base = Path.cwd() / ".oopz_sdk"
-            base.mkdir(parents=True, exist_ok=True)
-            db_path = base / "onebot_v12_message_map.sqlite3"
+            db_path = Path.cwd() / ".oopz_sdk" / "onebot_v12_message_map.sqlite3"
 
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,7 +73,7 @@ class MessageStore:
         return conn
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS message_map (
@@ -107,13 +99,14 @@ class MessageStore:
             )
             conn.commit()
 
-    def save(self, record: MessageRecord) -> MessageRecord:
+    def save(self, record: MessageRecord, *, from_send: bool = False) -> MessageRecord:
         if not record.created_at:
             record.created_at = time.time()
 
         raw_json = json.dumps(record.raw or {}, ensure_ascii=False)
 
-        with self._lock, self._connect() as conn:
+        # 回显可能先到。发送结果仍要补上收件人，但不能覆盖已保存的事件和后续编辑。
+        with self._lock, closing(self._connect()) as conn:
             conn.execute(
                 """
                 INSERT INTO message_map (
@@ -135,7 +128,7 @@ class MessageStore:
                     channel = excluded.channel,
                     target = excluded.target,
                     user_id = excluded.user_id,
-                    raw_json = excluded.raw_json
+                    raw_json = CASE WHEN ? THEN message_map.raw_json ELSE excluded.raw_json END
                 """,
                 (
                     record.ob_message_id,
@@ -147,6 +140,7 @@ class MessageStore:
                     record.user_id,
                     record.created_at,
                     raw_json,
+                    from_send,
                 ),
             )
             conn.commit()
@@ -158,7 +152,7 @@ class MessageStore:
         if not ob_message_id:
             return None
 
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
                 """
                 SELECT *
@@ -188,18 +182,31 @@ class MessageStore:
             raw=raw,
         )
 
-    def cleanup(self, older_than_seconds: int = 7 * 24 * 3600) -> int:
-        threshold = time.time() - older_than_seconds
-        with self._lock, self._connect() as conn:
-            cur = conn.execute(
+    def get_author(self, message_id: str, detail_type: str, area: str, channel: str) -> str:
+        """编辑或撤回缺少作者时，按原消息所在的会话查找。"""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
                 """
-                DELETE FROM message_map
-                WHERE created_at < ?
+                SELECT user_id FROM message_map
+                WHERE oopz_message_id = ? AND detail_type = ? AND area = ? AND channel = ?
+                  AND user_id != ''
                 """,
-                (threshold,),
-            )
+                (message_id, detail_type, area, channel),
+            ).fetchone()
+        return row["user_id"] if row else ""
+
+    def cleanup(self, older_than_seconds: int | str | None = None) -> int:
+        seconds = 7 * 24 * 3600 if older_than_seconds is None else int(str(older_than_seconds))
+        if seconds < 0:
+            raise ValueError("older_than_seconds must be non-negative")
+        with self._lock, closing(self._connect()) as conn:
+            if seconds == 0:
+                # 全部清理不依赖本机时间与消息时间是否同步。
+                cur = conn.execute("DELETE FROM message_map")
+            else:
+                cur = conn.execute("DELETE FROM message_map WHERE created_at < ?", (time.time() - seconds,))
             conn.commit()
-            return int(cur.rowcount or 0)
+            return cur.rowcount
 
 
 def make_ob_message_id(
@@ -226,53 +233,3 @@ def make_ob_message_id(
     )
     digest = hashlib.sha1(source.encode("utf-8")).hexdigest()
     return f"oopz:{digest[:24]}"
-
-
-def parse_oopz_timestamp(value: str | int | float | None) -> float:
-    """
-    Oopz timestamp 是 Unix epoch microseconds。
-    返回 OneBot v12 需要的秒级 float timestamp。
-    """
-
-    if value is None:
-        return time.time()
-
-    text = str(value).strip()
-    if not text:
-        return time.time()
-
-    try:
-        return int(text) / 1_000_000
-    except ValueError:
-        return time.time()
-
-
-def ok(data: Any = None, *, echo: Any = None) -> ActionResponse:
-    resp: ActionResponse = {
-        "status": "ok",
-        "retcode": 0,
-        "data": data,
-        "message": "",
-    }
-    if echo is not None:
-        resp["echo"] = echo
-    return resp
-
-
-def failed(retcode: int, message: str, *, echo: Any = None) -> ActionResponse:
-    resp: ActionResponse = {
-        "status": "failed",
-        "retcode": retcode,
-        "data": None,
-        "message": message,
-    }
-    if echo is not None:
-        resp["echo"] = echo
-    return resp
-
-
-def require_str(data: Mapping[str, Any], key: str) -> str:
-    value = str(data.get(key) or "")
-    if not value:
-        raise ValueError(f"{key} is required")
-    return value

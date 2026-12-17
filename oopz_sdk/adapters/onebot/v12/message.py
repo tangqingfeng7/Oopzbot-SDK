@@ -1,101 +1,43 @@
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
-from oopz_sdk.models.message import MentionInfo
-from oopz_sdk.models.segment import Image, Mention, MentionAll, Segment, Text
+from oopz_sdk.models.message import MentionInfo, Message
+from oopz_sdk.models.segment import Image, Mention, MentionAll, Text
 
 from .types import SendParts
+from ..utils import InvalidSegment, id_text, image_from_data, image_to_data, segment_fields
 
 
-def to_onebot_message(oopz_message: Any) -> list[dict[str, Any]]:
-    """
-    Oopz Message.segments -> OneBot v12 message。
-    """
+def to_onebot_message(oopz_message: Message) -> list[dict[str, Any]]:
+    """将 Oopz 消息段转换为 OneBot v12 消息段。"""
     segments: list[dict[str, Any]] = []
-
-    for seg in getattr(oopz_message, "segments", []) or []:
+    for seg in oopz_message.segments:
         if isinstance(seg, Text):
             if seg.text:
-                segments.append(
-                    {
-                        "type": "text",
-                        "data": {
-                            "text": seg.text,
-                        },
-                    }
-                )
-            continue
-
-        if isinstance(seg, Mention):
-            segments.append(
-                {
-                    "type": "mention",
-                    "data": {
-                        "user_id": seg.person,
-                    },
-                }
-            )
-            continue
-
-        if isinstance(seg, MentionAll):
-            segments.append(
-                {
-                    "type": "mention_all",
-                    "data": {},
-                }
-            )
-            continue
-
-        if isinstance(seg, Image):
-            file_id = seg.file_key
-            if file_id:
-                data: dict[str, Any] = {
-                    "file_id": file_id,
-                }
-                if seg.url:
-                    data["url"] = seg.url
-                if seg.width:
-                    data["width"] = seg.width
-                if seg.height:
-                    data["height"] = seg.height
-                if seg.file_size:
-                    data["file_size"] = seg.file_size
-
-                segments.append(
-                    {
-                        "type": "image",
-                        "data": data,
-                    }
-                )
-            continue
-
-        segments.append(
-            {
-                "type": "text",
-                "data": {
-                    "text": str(seg),
-                },
-            }
-        )
-
-    if not segments:
-        text = (
-            getattr(oopz_message, "plain_text", "")
-            or getattr(oopz_message, "text", "")
-            or getattr(oopz_message, "content", "")
-        )
-        if text:
-            segments.append(
-                {
-                    "type": "text",
-                    "data": {
-                        "text": text,
-                    },
-                }
-            )
-
+                segments.append({"type": "text", "data": {"text": seg.text}})
+        elif isinstance(seg, Mention):
+            segments.append({"type": "mention", "data": {"user_id": seg.person}})
+        elif isinstance(seg, MentionAll):
+            segments.append({"type": "mention_all", "data": {}})
+        elif isinstance(seg, Image):
+            segments.append({"type": "image", "data": image_to_data(seg, "file_id")})
+        else:
+            segments.append({"type": "text", "data": {"text": str(seg)}})
     return segments
+
+
+def _segments(message: list[Mapping[str, Any]]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """发送和纯文本预览使用相同的提及别名。"""
+    if not isinstance(message, list):
+        raise ValueError("message must be text or a segment list")
+    for seg in message:
+        kind, data = segment_fields(seg)
+        if kind == "at":
+            kind = "mention_all" if data.get("qq") == "all" else "mention"
+        elif kind == "at_all":
+            kind = "mention_all"
+        yield kind, data
 
 
 def from_onebot_message(message: str | list[Mapping[str, Any]]) -> SendParts:
@@ -111,58 +53,46 @@ def from_onebot_message(message: str | list[Mapping[str, Any]]) -> SendParts:
         )
 
     parts: list[Any] = []
-    mention_list: list[MentionInfo] = []
+    mentions: list[str] = []
     is_mention_all = False
     reference_message_id: str | None = None
 
-    for seg in message:
-        seg_type = str(seg.get("type") or "")
-        data = seg.get("data") or {}
-        if not isinstance(data, Mapping):
-            data = {}
-
+    for seg_type, data in _segments(message):
         if seg_type == "text":
-            text = str(data.get("text") or "")
+            text = data["text"]
             if text:
                 parts.append(text)
             continue
 
-        if seg_type in {"mention", "at"}:
-            user_id = str(data.get("user_id") or data.get("qq") or data.get("id") or "")
-            if user_id:
-                parts.append(f" (met){user_id}(met) ")
-                mention_list.append(MentionInfo(person=user_id))
+        if seg_type == "mention_all":
+            is_mention_all = True
+            parts.append(MentionAll().to_message_text())
             continue
 
-        if seg_type in {"mention_all", "at_all"}:
-            is_mention_all = True
-            parts.append(" (met)All(met) ")
+        if seg_type == "mention":
+            user_id = id_text(data.get("user_id") or data.get("qq") or data.get("id"))
+            if not user_id:
+                raise InvalidSegment("mention requires user_id")
+            parts.append(Mention(user_id).to_message_text())
+            mentions.append(user_id)
             continue
 
         if seg_type == "reply":
-            msg_id = str(data.get("message_id") or data.get("id") or "")
-            if msg_id:
-                reference_message_id = msg_id
+            reference_message_id = id_text(data.get("message_id") or data.get("id"))
+            if not reference_message_id:
+                raise InvalidSegment("reply requires message_id")
             continue
 
         if seg_type == "image":
-            image = _image_from_onebot_data(data)
-            if image is not None:
-                parts.append(image)
-            else:
-                file_id = str(data.get("file_id") or data.get("url") or "")
-                parts.append(f"[图片:{file_id}]")
+            parts.append(image_from_data(data, "file_id"))
             continue
 
         # 未支持的 segment 不丢弃，降级成文本
         parts.append(f"[{seg_type}:{dict(data)}]")
 
-    if not parts:
-        parts.append("")
-
     return SendParts(
         parts=parts,
-        mention_list=mention_list,
+        mention_list=[MentionInfo(person=uid) for uid in dict.fromkeys(mentions)],
         is_mention_all=is_mention_all,
         reference_message_id=reference_message_id,
     )
@@ -174,18 +104,13 @@ def alt_message(message: str | list[Mapping[str, Any]]) -> str:
 
     result: list[str] = []
 
-    for seg in message:
-        seg_type = str(seg.get("type") or "")
-        data = seg.get("data") or {}
-        if not isinstance(data, Mapping):
-            data = {}
-
+    for seg_type, data in _segments(message):
         if seg_type == "text":
-            result.append(str(data.get("text") or ""))
-        elif seg_type in {"mention", "at"}:
-            result.append(f"@{data.get('user_id') or data.get('qq') or data.get('id') or ''}")
-        elif seg_type in {"mention_all", "at_all"}:
+            result.append(data["text"])
+        elif seg_type == "mention_all":
             result.append("@全体成员")
+        elif seg_type == "mention":
+            result.append(f"@{data.get('user_id') or data.get('qq') or data.get('id') or ''}")
         elif seg_type == "image":
             result.append("[图片]")
         elif seg_type == "reply":
@@ -194,50 +119,3 @@ def alt_message(message: str | list[Mapping[str, Any]]) -> str:
             result.append(f"[{seg_type}]")
 
     return "".join(result)
-
-
-def _image_from_onebot_data(data: Mapping[str, Any]) -> Image | None:
-    file_id = str(data.get("file_id") or "")
-    url = str(data.get("url") or "")
-
-    width = _safe_int(data.get("width"))
-    height = _safe_int(data.get("height"))
-    file_size = _safe_int(data.get("file_size"))
-
-    if file_id.startswith("file://"):
-        return Image.from_file(file_id.removeprefix("file://"))
-
-    if _looks_like_local_path(file_id):
-        return Image.from_file(file_id)
-
-    # 已经是 Oopz 上传资源时，可以直接带 file_key + url。
-    # OneBot v12 标准 image 只有 file_id，因此这里允许 file_id 直接作为 Oopz file_key 复用。
-    if file_id:
-        return Image(
-            file_key=file_id,
-            url=url,
-            width=width,
-            height=height,
-            file_size=file_size,
-        )
-
-    return None
-
-
-def _looks_like_local_path(value: str) -> bool:
-    if not value:
-        return False
-
-    return (
-        value.startswith("/")
-        or value.startswith("./")
-        or value.startswith(".\\")
-        or ":\\" in value
-    )
-
-
-def _safe_int(value: Any) -> int:
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0

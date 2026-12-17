@@ -7,13 +7,19 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Literal, Mapping, Protocol
+from functools import partial
+from typing import Any, Iterator, Literal, Mapping, TypeAlias
 
-from aiohttp import ClientConnectorError, ClientSession, WSMsgType, WSServerHandshakeError, web
+from aiohttp import (
+    ClientError, ClientSession, ClientTimeout, ClientWebSocketResponse,
+    WSMsgType, web,
+)
 
-JsonDict = dict[str, Any]
-EventSink = Callable[[JsonDict], Awaitable[None] | None]
+from .types import JsonDict, parse_bool
+from ..server import close_connections, handle_ws_action, reverse_ws_loop
+
 WsRole = Literal["api", "event", "universal"]
+WebSocket: TypeAlias = web.WebSocketResponse | ClientWebSocketResponse
 
 logger = logging.getLogger(__name__)
 
@@ -73,68 +79,59 @@ class OneBotV11Server:
         self.runner: web.AppRunner | None = None
         self.site: web.TCPSite | None = None
 
+        self._lifecycle = asyncio.Lock()
         self._session: ClientSession | None = None
-        self._started = False
         self._reverse_tasks: list[asyncio.Task[None]] = []
-        self._ws_clients: dict[web.WebSocketResponse, WsRole] = {}
+        self._ws_clients: dict[WebSocket, WsRole] = {}
 
         self._setup_routes()
 
     async def start(self) -> None:
-        if self._started:
-            return
+        async with self._lifecycle:
+            if self._session is not None:
+                return
 
-        self._started = True
-        self.adapter.add_event_sink(self.broadcast_event)
-        self._session = ClientSession()
+            if self.config.enable_http or self.config.enable_ws:
+                self.runner = web.AppRunner(self.app)
+                try:
+                    await self.runner.setup()
+                    self.site = web.TCPSite(self.runner, host=self.config.host, port=self.config.port)
+                    await self.site.start()
+                except BaseException:
+                    await self.runner.cleanup()
+                    self.runner = None
+                    self.site = None
+                    raise
+                logger.info(
+                    "OneBot v11 server started at http://%s:%s",
+                    self.config.host,
+                    self.config.port,
+                )
 
-        if self.config.enable_http or self.config.enable_ws:
-            self.runner = web.AppRunner(self.app)
-            await self.runner.setup()
-            self.site = web.TCPSite(self.runner, host=self.config.host, port=self.config.port)
-            await self.site.start()
-            logger.info(
-                "OneBot v11 server started at http://%s:%s",
-                self.config.host,
-                self.config.port,
-            )
-
-        if self.config.enable_ws_reverse:
-            for url, role in self._reverse_targets():
-                task = asyncio.create_task(self._reverse_ws_loop(url, role))
-                self._reverse_tasks.append(task)
+            self._session = ClientSession()
+            self.adapter.add_event_sink(self.broadcast_event)
+            if self.config.enable_ws_reverse:
+                for url, role in self._reverse_targets():
+                    self._reverse_tasks.append(asyncio.create_task(reverse_ws_loop(
+                        self._session, url, partial(self._serve_ws, role=role),
+                        headers=self._reverse_ws_headers(role), interval=self.config.ws_reverse_reconnect_interval,
+                    )))
 
     async def stop(self) -> None:
-        if not self._started:
-            return
-
-        self._started = False
-        self.adapter.remove_event_sink(self.broadcast_event)
-
-        for task in self._reverse_tasks:
-            task.cancel()
-        if self._reverse_tasks:
-            await asyncio.gather(*self._reverse_tasks, return_exceptions=True)
-        self._reverse_tasks.clear()
-
-        for ws in list(self._ws_clients):
-            await ws.close()
-        self._ws_clients.clear()
-
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
-
-        if self.runner is not None:
-            await self.runner.cleanup()
-            self.runner = None
-            self.site = None
-
-        logger.info("OneBot v11 server stopped")
-
-    # ------------------------------------------------------------------
-    # routes
-    # ------------------------------------------------------------------
+        async with self._lifecycle:
+            session, self._session = self._session, None
+            if session is None:
+                return
+            self.adapter.remove_event_sink(self.broadcast_event)
+            try:
+                await close_connections(session, self._reverse_tasks, self._ws_clients)
+            finally:
+                self._reverse_tasks.clear()
+                self._ws_clients.clear()
+                if self.runner is not None:
+                    await self.runner.cleanup()
+                    self.runner = None
+                    self.site = None
 
     def _setup_routes(self) -> None:
         if self.config.enable_ws:
@@ -161,11 +158,14 @@ class OneBotV11Server:
 
         action = request.match_info.get("action", "")
         params, error_status = await self._read_http_params(request)
+        # 关闭 WebSocket 握手期间，HTTP 监听仍在运行。
+        if self.runner is not None and self._session is None:
+            raise web.HTTPServiceUnavailable()
         if error_status is not None:
             return web.Response(status=error_status)
 
         response = await self.adapter.call_action(action, params)
-        status = 404 if int(response.get("retcode", 0) or 0) == 1404 else 200
+        status = 404 if response["retcode"] == 1404 else 200
         return self._json_response(response, status=status)
 
     @staticmethod
@@ -180,7 +180,7 @@ class OneBotV11Server:
         if content_type == "application/json":
             try:
                 data = await request.json()
-            except Exception:
+            except (ValueError, LookupError):
                 return {}, 400
             if data is None:
                 return {}, None
@@ -191,7 +191,7 @@ class OneBotV11Server:
         if content_type == "application/x-www-form-urlencoded":
             try:
                 data = await request.post()
-            except Exception:
+            except (ValueError, LookupError):
                 return {}, 400
             return dict(data), None
 
@@ -221,85 +221,72 @@ class OneBotV11Server:
 
         ws = web.WebSocketResponse(heartbeat=30)
         await ws.prepare(request)
-        self._ws_clients[ws] = role
         logger.info("OneBot v11 forward WebSocket connected: role=%s", role)
-
-        try:
-            if self.config.send_connect_event and role in {"event", "universal"}:
-                await self._ws_send_json(ws, self._connect_event())
-
-            async for msg in ws:
-                if role == "event":
-                    # /event 只推送事件，不处理 API 调用。
-                    continue
-
-                if msg.type == WSMsgType.TEXT:
-                    await self._ws_send_json(ws, await self._handle_ws_payload_text(msg.data))
-                elif msg.type == WSMsgType.BINARY:
-                    try:
-                        text = msg.data.decode("utf-8")
-                    except UnicodeDecodeError:
-                        await self._ws_send_json(ws, self._failed(1400, "binary payload must be utf-8 json"))
-                        continue
-                    await self._ws_send_json(ws, await self._handle_ws_payload_text(text))
-                elif msg.type == WSMsgType.ERROR:
-                    logger.warning("OneBot v11 WebSocket error: %s", ws.exception())
-                    break
-        finally:
-            self._ws_clients.pop(ws, None)
-            logger.info("OneBot v11 forward WebSocket disconnected: role=%s", role)
-
+        await self._serve_ws(ws, role)
         return ws
 
-    async def _handle_ws_payload_text(self, text: str) -> JsonDict:
+    async def _serve_ws(self, ws: WebSocket, role: WsRole) -> None:
+        if self.config.send_connect_event and role != "api":
+            await self._ws_send_json(ws, self._connect_event())
+        if self._session is None:
+            await ws.close()
+            return
+        self._ws_clients[ws] = role
         try:
-            payload = json.loads(text)
-        except json.JSONDecodeError:
-            return self._failed(1400, "invalid json")
-        if not isinstance(payload, Mapping):
-            return self._failed(1400, "payload must be object")
-        return dict(await self.adapter.call_action_payload(payload))
+            async for msg in ws:
+                if msg.type == WSMsgType.ERROR:
+                    logger.warning("OneBot v11 WebSocket error: %s", ws.exception())
+                    break
+                if role == "event" or msg.type not in (WSMsgType.TEXT, WSMsgType.BINARY):
+                    continue
+                if self._session is None:
+                    break
+                result = await handle_ws_action(self.adapter, msg.data)
+                if ws.closed:
+                    break
+                await self._ws_send_json(ws, result)
+        finally:
+            self._ws_clients.pop(ws, None)
+            logger.info("OneBot v11 WebSocket disconnected: role=%s", role)
 
     # ------------------------------------------------------------------
-    # Event broadcast: forward WS + HTTP POST
+    # Event broadcast: WebSocket + HTTP POST
     # ------------------------------------------------------------------
 
     async def broadcast_event(self, event: JsonDict) -> None:
+        session = self._session
+        if session is None:
+            return
         await self._broadcast_http_post(event)
-        await self._broadcast_forward_ws(event)
-
-
-    async def _broadcast_forward_ws(self, event: JsonDict) -> None:
-        closed: list[web.WebSocketResponse] = []
         for ws, role in list(self._ws_clients.items()):
+            if self._session is not session:
+                return
             if role == "api":
                 continue
             if ws.closed:
-                closed.append(ws)
+                self._ws_clients.pop(ws, None)
                 continue
             try:
                 await self._ws_send_json(ws, event)
             except Exception:
                 logger.exception("failed to send OneBot v11 event to WebSocket")
-                closed.append(ws)
-        for ws in closed:
-            self._ws_clients.pop(ws, None)
+                self._ws_clients.pop(ws, None)
 
     async def _broadcast_http_post(self, event: JsonDict) -> None:
-        if not self.config.enable_http_post or self._session is None:
-            return
-
         urls = self.config.http_post_urls
-        if not urls:
+        session = self._session
+        if not self.config.enable_http_post or not urls or session is None:
             return
 
         raw = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers = self._http_post_headers(raw)
-        timeout = self.config.http_post_timeout or None
+        timeout = ClientTimeout(total=self.config.http_post_timeout or None)
 
         for url in urls:
+            if self._session is not session:
+                return
             try:
-                async with self._session.post(url, data=raw, headers=headers, timeout=timeout) as resp:
+                async with session.post(url, data=raw, headers=headers, timeout=timeout) as resp:
                     if resp.status == 204:
                         continue
                     text = await resp.text()
@@ -311,11 +298,21 @@ class OneBotV11Server:
                             text[:500],
                         )
                         continue
-                    await self._handle_quick_operation(event, text)
+                for action, params in self._quick_actions(event, text):
+                    if self._session is not session:
+                        return
+                    result = await self.adapter.call_action(action, params)
+                    if result["status"] == "failed":
+                        logger.warning("OneBot v11 快速操作 %s 失败: %s", action, result["message"])
+            except (ClientError, asyncio.TimeoutError) as exc:
+                if self._session is not session:
+                    return
+                logger.warning("OneBot v11 HTTP POST 请求失败 %s: %s", url, exc)
             except Exception:
-                logger.exception("OneBot v11 HTTP POST request failed: %s", url)
+                logger.exception("OneBot v11 处理上报响应失败: %s", url)
 
-    async def _handle_quick_operation(self, event: JsonDict, text: str) -> None:
+    @staticmethod
+    def _quick_actions(event: JsonDict, text: str) -> Iterator[tuple[str, JsonDict]]:
         if not text.strip():
             return
         try:
@@ -325,51 +322,47 @@ class OneBotV11Server:
         if not isinstance(op, Mapping):
             return
 
-        if "reply" in op:
-            message_type = event.get("message_type")
-            if message_type == "private" and event.get("user_id") is not None:
-                await self.adapter.call_action(
-                    "send_private_msg",
-                    {
-                        "user_id": event["user_id"],
-                        "message": op.get("reply"),
-                        "auto_escape": op.get("auto_escape", False),
-                    },
-                )
-            elif message_type == "group" and event.get("group_id") is not None:
-                await self.adapter.call_action(
-                    "send_group_msg",
-                    {
-                        "group_id": event["group_id"],
-                        "message": op.get("reply"),
-                        "auto_escape": op.get("auto_escape", False),
-                    },
-                )
+        if event.get("request_type") == "friend" and "approve" in op:
+            yield "set_friend_add_request", {
+                "flag": event["flag"], "approve": op["approve"], "remark": op.get("remark", ""),
+            }
+            return
 
+        message_type = event.get("message_type")
+        if message_type not in ("private", "group"):
+            return
+        user_id, group_id = event.get("user_id"), event.get("group_id")
+        content = op.get("reply")
+        if isinstance(content, dict):
+            content = [content]
+        if isinstance(content, list):
+            # 先过滤空文字段，避免自动提及把空回复变成一条单独的 @。
+            content = [seg for seg in content if seg != {"type": "text", "data": {"text": ""}}]
+        if isinstance(content, (str, list)) and content:
+            reply = {"message": content, "auto_escape": parse_bool(op.get("auto_escape"))}
+            if message_type == "private" and user_id:
+                yield "send_private_msg", {"user_id": user_id, **reply}
+            elif message_type == "group" and group_id is not None:
+                if user_id and parse_bool(op.get("at_sender"), default=True):
+                    if isinstance(content, str) and reply["auto_escape"]:
+                        content = [{"type": "text", "data": {"text": content}}]
+                    if isinstance(content, list):
+                        reply["message"] = [{"type": "at", "data": {"qq": user_id}}, *content]
+                    else:
+                        reply["message"] = f"[CQ:at,qq={user_id}]{content}"
+                yield "send_group_msg", {"group_id": group_id, **reply}
         if op.get("delete") is True and event.get("message_id") is not None:
-            await self.adapter.call_action("delete_msg", {"message_id": event["message_id"]})
-
-        if op.get("ban") is True and event.get("message_type") == "group":
-            if event.get("group_id") is not None and event.get("user_id") is not None:
-                await self.adapter.call_action(
-                    "set_group_ban",
-                    {
-                        "group_id": event["group_id"],
-                        "user_id": event["user_id"],
-                        "duration": int(op.get("ban_duration") or 30 * 60),
-                    },
-                )
-
-        if op.get("kick") is True and event.get("message_type") == "group":
-            if event.get("group_id") is not None and event.get("user_id") is not None:
-                await self.adapter.call_action(
-                    "set_group_kick",
-                    {
-                        "group_id": event["group_id"],
-                        "user_id": event["user_id"],
-                        "reject_add_request": bool(op.get("reject_add_request", False)),
-                    },
-                )
+            yield "delete_msg", {"message_id": event["message_id"]}
+        if message_type != "group" or group_id is None or not user_id:
+            return
+        member = {"group_id": group_id, "user_id": user_id}
+        if op.get("ban") is True:
+            ban = member.copy()
+            if "ban_duration" in op:
+                ban["duration"] = op["ban_duration"]
+            yield "set_group_ban", ban
+        if op.get("kick") is True:
+            yield "set_group_kick", {**member, "reject_add_request": op.get("reject_add_request", False)}
 
     # ------------------------------------------------------------------
     # Reverse WebSocket
@@ -387,100 +380,7 @@ class OneBotV11Server:
         if self.config.ws_reverse_event_url:
             targets.append((self.config.ws_reverse_event_url, "event"))
 
-        return self._dedupe_targets(targets)
-
-    @staticmethod
-    def _dedupe_targets(targets: list[tuple[str, WsRole]]) -> list[tuple[str, WsRole]]:
-        seen: set[tuple[str, WsRole]] = set()
-        out: list[tuple[str, WsRole]] = []
-        for item in targets:
-            if item in seen:
-                continue
-            seen.add(item)
-            out.append(item)
-        return out
-
-    async def _reverse_ws_loop(self, url: str, role: WsRole) -> None:
-        failures = 0
-        while self._started:
-            try:
-                await self._connect_reverse_ws(url, role)
-                failures = 0
-            except asyncio.CancelledError:
-                raise
-            except ClientConnectorError as exc:
-                failures += 1
-                if failures == 1:
-                    logger.warning(
-                        "OneBot v11 reverse WebSocket unreachable: url=%s role=%s error=%s. retry in %ss",
-                        url,
-                        role,
-                        exc.os_error or exc,
-                        self.config.ws_reverse_reconnect_interval,
-                    )
-                else:
-                    logger.debug(
-                        "OneBot v11 reverse WebSocket still unreachable: url=%s role=%s retry=%s",
-                        url,
-                        role,
-                        failures,
-                    )
-            except WSServerHandshakeError as exc:
-                failures += 1
-                logger.warning(
-                    "OneBot v11 reverse WebSocket handshake failed: url=%s role=%s status=%s message=%s. retry in %ss",
-                    url,
-                    role,
-                    exc.status,
-                    exc.message,
-                    self.config.ws_reverse_reconnect_interval,
-                )
-            except Exception:
-                failures += 1
-                logger.exception("OneBot v11 reverse WebSocket unexpected error: url=%s role=%s", url, role)
-
-            if self._started:
-                await asyncio.sleep(self.config.ws_reverse_reconnect_interval)
-
-    async def _connect_reverse_ws(self, url: str, role: WsRole) -> None:
-        if self._session is None:
-            raise RuntimeError("ClientSession is not initialized")
-
-        logger.info("connecting OneBot v11 reverse WebSocket: url=%s role=%s", url, role)
-        async with self._session.ws_connect(
-            url,
-            headers=self._reverse_ws_headers(role),
-            heartbeat=30,
-        ) as ws:
-            logger.info("OneBot v11 reverse WebSocket connected: url=%s role=%s", url, role)
-
-            async def reverse_sink(event: JsonDict) -> None:
-                if role in {"event", "universal"}:
-                    await self._ws_send_json(ws, event)
-
-            self.adapter.add_event_sink(reverse_sink)
-            try:
-                if self.config.send_connect_event and role in {"event", "universal"}:
-                    await self._ws_send_json(ws, self._connect_event())
-
-                async for msg in ws:
-                    if role == "event":
-                        continue
-                    if msg.type == WSMsgType.TEXT:
-                        await self._ws_send_json(ws, await self._handle_ws_payload_text(msg.data))
-                    elif msg.type == WSMsgType.BINARY:
-                        try:
-                            text = msg.data.decode("utf-8")
-                        except UnicodeDecodeError:
-                            await self._ws_send_json(ws, self._failed(1400, "binary payload must be utf-8 json"))
-                            continue
-                        await self._ws_send_json(ws, await self._handle_ws_payload_text(text))
-                    elif msg.type == WSMsgType.ERROR:
-                        logger.warning("OneBot v11 reverse WebSocket error: %s", ws.exception())
-                        break
-            finally:
-                self.adapter.remove_event_sink(reverse_sink)
-                logger.info("OneBot v11 reverse WebSocket disconnected: url=%s role=%s", url, role)
+        return targets
 
     # ------------------------------------------------------------------
     # helpers
@@ -502,7 +402,7 @@ class OneBotV11Server:
     def _http_post_headers(self, raw_body: bytes) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
-            "X-Self-ID": str(getattr(self.adapter, "self_id", "")),
+            "X-Self-ID": str(self.adapter.self_id),
         }
         if self.config.secret:
             digest = hmac.new(self.config.secret.encode("utf-8"), raw_body, hashlib.sha1).hexdigest()
@@ -512,7 +412,7 @@ class OneBotV11Server:
     def _reverse_ws_headers(self, role: WsRole) -> dict[str, str]:
         role_header = {"api": "API", "event": "Event", "universal": "Universal"}[role]
         headers = {
-            "X-Self-ID": str(getattr(self.adapter, "self_id", "")),
+            "X-Self-ID": str(self.adapter.self_id),
             "X-Client-Role": role_header,
             "User-Agent": "CQHttp/4.15.0",
         }
@@ -520,17 +420,10 @@ class OneBotV11Server:
             headers["Authorization"] = f"Bearer {self.config.access_token}"
         return headers
 
-    @staticmethod
-    def _failed(retcode: int, message: str, *, echo: Any = None) -> JsonDict:
-        resp: JsonDict = {"status": "failed", "retcode": retcode, "data": None, "message": message}
-        if echo is not None:
-            resp["echo"] = echo
-        return resp
-
     def _connect_event(self) -> JsonDict:
         return {
             "time": int(time.time()),
-            "self_id": int(getattr(self.adapter, "self_id", 0) or 0),
+            "self_id": self.adapter.self_id,
             "post_type": "meta_event",
             "meta_event_type": "lifecycle",
             "sub_type": "connect",
@@ -545,5 +438,5 @@ class OneBotV11Server:
         )
 
     @staticmethod
-    async def _ws_send_json(ws: web.WebSocketResponse, data: Any) -> None:
+    async def _ws_send_json(ws: WebSocket, data: Any) -> None:
         await ws.send_str(json.dumps(data, ensure_ascii=False))

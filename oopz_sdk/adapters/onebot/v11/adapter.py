@@ -2,37 +2,35 @@ from __future__ import annotations
 
 import logging
 import math
-import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 
 from oopz_sdk.adapters.onebot.v12.types import MessageRecord, MessageStore
-from oopz_sdk.models.event import HeartbeatEvent, ServerIdEvent
-from oopz_sdk.models.message import MentionInfo
+from oopz_sdk.exceptions import OopzApiError
+from oopz_sdk.models.event import HeartbeatEvent, MessageEvent, ServerIdEvent
 from oopz_sdk.models.segment import Mention
+from oopz_sdk.version import __version__
 
 from .event import to_v11_event
-from .message import V11SendParts, from_v11_message
+from .message import from_v11_message
 from .types import (
     ActionResponse,
     IdStore,
     JsonDict,
     failed,
     make_group_source,
-    make_message_source,
-    make_self_source,
-    make_user_source,
     ok,
     parse_group_source,
     parse_message_source,
     parse_oopz_timestamp,
     parse_user_source,
-    require_int,
+    parse_bool,
     require_bool,
-    parse_bool, require_str,
+    require_int,
+    require_str,
 )
-from ..utils import model_to_userinfo_extra, model_to_profile_extra
+from ..utils import model_to_userinfo_extra, model_to_profile_extra, require_success
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +46,12 @@ class OneBotV11Adapter:
     """
     Oopz -> OneBot v11 适配器。
 
-    ID 策略与 onebots 的 createId / resolveId 类似：
-    - Oopz 原始字符串 ID 不直接暴露给 v11；
-    - v11 user_id / group_id / message_id / self_id 均为数字；
-    - 内部通过 IdStore.resolveId 还原到 Oopz 原始 ID。
+    v11 的 user_id、group_id、message_id 和 self_id 使用数字。
+    IdStore 保存数字与 Oopz 标识的对应关系。
     """
 
     protocol = "onebot.v11"
+    bad_request_code = 1400
 
     def __init__(
             self,
@@ -69,16 +66,14 @@ class OneBotV11Adapter:
     ) -> None:
         self.oopz_bot = oopz_bot
         self.platform = platform
-        self.self_oopz_id = str(self_oopz_id)
 
         if db_path is None:
-            base = Path.cwd() / ".oopz_sdk"
-            base.mkdir(parents=True, exist_ok=True)
-            db_path = base / "onebot_v11.sqlite3"
+            db_path = Path.cwd() / ".oopz_sdk" / "onebot_v11.sqlite3"
 
-        self.ids = IdStore(db_path)
+        self.ids = IdStore(db_path, person_uid=oopz_bot.config.person_uid, self_id=str(self_oopz_id))
+        self.self_oopz_id = self.ids.account
+        self.self_id = self.ids.login_id
         self.store = MessageStore(db_path)
-        self.self_id = self.ids.createId(make_self_source(self.self_oopz_id)).number
 
         self._event_sinks: list[EventSink] = []
         self._event_queue: deque[JsonDict] = deque(maxlen=1000)
@@ -139,13 +134,22 @@ class OneBotV11Adapter:
             actions["set_group_kick"] = self.set_group_kick
         return actions
 
-
     async def emit_event(self, event: Any) -> JsonDict:
-        if isinstance(event, HeartbeatEvent) or isinstance(event, ServerIdEvent):
+        if isinstance(event, (HeartbeatEvent, ServerIdEvent)):
             return {}
 
-        payload = await to_v11_event(event, self_id=self.self_oopz_id, ids=self.ids, bot=self.oopz_bot)
-        self._save_message_event_mapping(payload)
+        payload = await to_v11_event(
+            event, self_id=self.self_oopz_id, ids=self.ids, bot=self.oopz_bot, store=self.store,
+        )
+        if isinstance(event, MessageEvent):
+            msg = event.message
+            self.store.save(MessageRecord(
+                ob_message_id=str(payload["message_id"]), oopz_message_id=msg.message_id,
+                detail_type=payload["message_type"],
+                area="" if event.is_private else msg.area, channel=msg.channel,
+                target=payload["extra"].get("oopz_target_id", ""), user_id=msg.sender_id,
+                created_at=payload["time"], raw=payload,
+            ))
         self._event_queue.append(payload)
         logger.debug("emit onebot v11 event: %s", payload)
 
@@ -172,13 +176,9 @@ class OneBotV11Adapter:
         action = payload.get("action")
         echo = payload.get("echo")
         if not isinstance(action, str) or not action:
-            return failed(1400, "action must be a non-empty string", echo=echo)
+            return failed(self.bad_request_code, "action must be a non-empty string", echo=echo)
 
-        params = payload.get("params") or {}
-        if not isinstance(params, Mapping):
-            return failed(1400, "params must be an object", echo=echo)
-
-        return await self.call_action(action, params, echo=echo)
+        return await self.call_action(action, payload.get("params"), echo=echo)
 
     async def call_action(
             self,
@@ -187,21 +187,24 @@ class OneBotV11Adapter:
             *,
             echo: Any = None,
     ) -> ActionResponse:
-        params = params or {}
+        if self.oopz_bot.is_stopping() and action != "get_status":
+            return failed(1500, "bot is stopping", echo=echo)
+        if params is not None and not isinstance(params, Mapping):
+            return failed(self.bad_request_code, "params must be an object", echo=echo)
 
         handler = self._actions.get(action)
         if handler is None:
             return failed(1404, f"unsupported action: {action}", echo=echo)
 
         try:
-            data = await handler(params)
+            data = await handler(params or {})
             return ok(data, echo=echo)
         except ValueError as exc:
-            return failed(1400, str(exc), echo=echo)
-        except KeyError as exc:
-            return failed(1404, str(exc), echo=echo)
+            return failed(self.bad_request_code, str(exc), echo=echo)
         except NotImplementedError as exc:
             return failed(1404, str(exc), echo=echo)
+        except OopzApiError as exc:
+            return failed(1500, str(exc), echo=echo)
         except Exception as exc:
             logger.exception("onebot v11 action failed: %s", action)
             return failed(1500, str(exc), echo=echo)
@@ -210,12 +213,13 @@ class OneBotV11Adapter:
         return list(self._actions)
 
     async def get_status(self, params: Mapping[str, Any]) -> JsonDict:
-        return {"online": True, "good": True}
+        online = self.oopz_bot.is_ready()
+        return {"online": online, "good": online}
 
     async def get_version_info(self, params: Mapping[str, Any]) -> JsonDict:
         return {
             "app_name": "oopz_sdk",
-            "app_version": "0.1.0",
+            "app_version": __version__,
             "protocol_version": "v11",
         }
 
@@ -231,9 +235,7 @@ class OneBotV11Adapter:
         return events[-limit:] if limit > 0 else events
 
     async def cleanup_message_mapping(self, params: Mapping[str, Any]) -> JsonDict:
-        seconds = int(params.get("older_than_seconds") or 7 * 24 * 3600)
-        return {"deleted": self.store.cleanup(seconds)}
-
+        return {"deleted": self.store.cleanup(params.get("older_than_seconds"))}
 
     async def get_login_info(self, params: Mapping[str, Any] | None = None) -> JsonDict:
         profile: models.Profile = await self.oopz_bot.person.get_self_detail()
@@ -245,159 +247,84 @@ class OneBotV11Adapter:
 
     async def send_msg(self, params: Mapping[str, Any]) -> JsonDict:
         message_type = str(params.get("message_type") or "")
+        if not message_type:
+            group = params.get("group_id") is not None
+            private = params.get("user_id") is not None
+            if group == private:
+                raise ValueError("send_msg requires either group_id or user_id when message_type is omitted")
+            message_type = "group" if group else "private"
         if message_type == "private":
             return await self.send_private_msg(params)
         if message_type == "group":
             return await self.send_group_msg(params)
-        raise ValueError("message_type, user_id or group_id is required")
+        raise ValueError("message_type must be private or group")
 
     async def send_private_msg(self, params: Mapping[str, Any]) -> JsonDict:
         user_id = require_int(params, "user_id")
-        message = params.get("message") or ""
+        message = params.get("message")
 
-        if truthy(params.get("auto_escape")) and isinstance(message, str):
-            send_parts = V11SendParts(
-                parts=[message],
-                mention_list=[],
-                is_mention_all=False,
-            )
-        else:
-            send_parts = from_v11_message(message)
-
+        parts = self._send_parts(message, params.get("auto_escape"))
         target = self._resolve_user_id(user_id)
-        send_parts = self._resolve_send_parts(send_parts)
-
-        result = await self.oopz_bot.messages.send_private_message(
-            *send_parts.parts,
-            target=target,
-            mention_list=send_parts.mention_list,
-            is_mention_all=send_parts.is_mention_all,
-        )
-
-        message_id = self.ids.createId(
-            make_message_source(target=target, message_id=result.message_id)
-        ).number
-
-        self._save_sent_mapping(
-            message_id,
-            result.message_id,
-            detail_type="private",
-            target=target,
-            user_id=target,
-            timestamp=result.timestamp,
-            raw={
-                "message": message,
-            }
-        )
-
+        messages = self.oopz_bot.messages
+        session = await messages.open_private_session(target)
+        result = await messages.send_private_message(*parts, target=target, channel=session.session_id)
+        message_id = self._save_sent_message(result, message, channel=session.session_id, target=target)
         return {"message_id": message_id}
 
     async def send_group_msg(self, params: Mapping[str, Any]) -> JsonDict:
         group_id = require_int(params, "group_id")
 
-        try:
-            area, channel = self._resolve_group_id(group_id)
-        except ValueError:
-            area = str(params.get("oopz_area_id") or params.get("area") or params.get("guild_id") or "")
-            channel = str(params.get("oopz_channel_id") or params.get("channel_id") or "")
+        group = self.ids.try_resolve_id(group_id)
+        if group is not None:
+            area, channel = parse_group_source(group.source)
+        else:
+            area, channel = self._message_location(params)
 
         if not area or not channel:
             raise ValueError("unknown group_id; provide oopz_area_id and oopz_channel_id")
 
-        self.ids.createId(make_group_source(area=area, channel=channel))
+        message = params.get("message")
 
-        message = params.get("message") or ""
+        parts = self._send_parts(message, params.get("auto_escape"))
+        result = await self.oopz_bot.messages.send_message(*parts, area=area, channel=channel)
 
-        if truthy(params.get("auto_escape")) and isinstance(message, str):
-            send_parts = V11SendParts(
-                parts=[message],
-                mention_list=[],
-                is_mention_all=False,
-            )
-        else:
-            send_parts = from_v11_message(message)
-
-        send_parts = self._resolve_send_parts(send_parts)
-
-        result = await self.oopz_bot.messages.send_message(
-            *send_parts.parts,
-            area=area,
-            channel=channel,
-            mention_list=send_parts.mention_list,
-            is_mention_all=send_parts.is_mention_all,
-        )
-
-        message_id = self.ids.createId(
-            make_message_source(area=area, channel=channel, message_id=result.message_id)
-        ).number
-
-        self._save_sent_mapping(
-            message_id,
-            result.message_id,
-            detail_type="group",
-            area=area,
-            channel=channel,
-            timestamp=result.timestamp,
-            raw={
-                "message": message,
-            }
-        )
-
+        message_id = self._save_sent_message(result, message, area=area, channel=channel)
         return {"message_id": message_id}
 
     async def delete_msg(self, params: Mapping[str, Any]) -> None:
         message_id = require_int(params, "message_id")
         record = self.store.get(str(message_id))
+        target = ""
+        if record is not None:
+            oopz_message_id = record.oopz_message_id
+            area, channel, target = record.area, record.channel, record.target
+            private = record.detail_type == "private"
+        elif (id_record := self.ids.try_resolve_id(message_id)) is not None:
+            # 私信的数字 ID 关联机器人标识和会话，收件人由调用方补充。
+            area, channel, account, oopz_message_id = parse_message_source(id_record.source)
+            private = bool(account)
+        else:
+            oopz_message_id = str(message_id)
+            area, channel = self._message_location(params)
+            private = not area and bool(channel or params.get("target") or params.get("user_id"))
 
-        if record is None:
-            id_record = self.ids.try_resolve_id(message_id)
-            if id_record is not None:
-                try:
-                    area, channel, target, oopz_message_id = parse_message_source(id_record.source)
-                except ValueError:
-                    area = channel = target = ""
-                    oopz_message_id = str(message_id)
-            else:
-                area = channel = target = ""
-                oopz_message_id = str(message_id)
-
-            area = str(params.get("oopz_area_id") or params.get("area") or params.get("guild_id") or area or "")
-            channel = str(params.get("oopz_channel_id") or params.get("channel_id") or channel or "")
-            target = str(params.get("target") or params.get("user_id") or target or "")
-
-            if target and not channel:
-                result = await self.oopz_bot.messages.recall_private_message(
-                    message_id=oopz_message_id,
-                    target=self._resolve_user_id(target) if str(target).isdigit() else target,
-                    area=area or None,
-                    channel="",
-                )
-            else:
-                if not area or not channel:
-                    raise ValueError("message mapping not found; provide oopz_area_id and oopz_channel_id")
-                result = await self.oopz_bot.messages.recall_message(
-                    message_id=oopz_message_id,
-                    area=area,
-                    channel=channel,
-                )
-        elif record.detail_type == "private":
+        if private:
+            if not target:
+                if params.get("target"):
+                    target = require_str(params, "target")
+                else:
+                    target = self._resolve_user_id(require_int(params, "user_id"))
             result = await self.oopz_bot.messages.recall_private_message(
-                message_id=record.oopz_message_id,
-                channel=record.channel,
-                target=record.target or record.user_id,
-                area=record.area or None,
+                message_id=oopz_message_id, channel=channel, target=target, area=area or None,
             )
         else:
+            if not area or not channel:
+                raise ValueError("message mapping not found; provide oopz_area_id and oopz_channel_id")
             result = await self.oopz_bot.messages.recall_message(
-                message_id=record.oopz_message_id,
-                area=record.area,
-                channel=record.channel,
-                target=record.target,
+                message_id=oopz_message_id, area=area, channel=channel, target=target,
             )
 
-        if not getattr(result, "ok", True):
-            raise RuntimeError(getattr(result, "message", "recall failed"))
-        return None
+        require_success(result, "recall failed")
 
     async def get_msg(self, params: Mapping[str, Any]) -> JsonDict:
         message_id = require_int(params, "message_id")
@@ -408,53 +335,31 @@ class OneBotV11Adapter:
 
         raw = record.raw or {}
 
-        # 如果是从事件保存的完整 payload，优先按原 payload 还原
-        if raw.get("post_type") == "message":
-            message_type = str(raw.get("message_type") or record.detail_type or "")
-            return {
-                "time": int(raw.get("time") or record.created_at or int(time.time())),
-                "message_type": message_type,
-                "message_id": message_id,
-                "real_id": message_id,
-                "sender": raw.get("sender") or {
-                    "user_id": int(raw["user_id"]) if str(raw.get("user_id") or "").isdigit() else 0,
-                    "nickname": "",
-                },
-                "message": raw.get("message") or [],
-            }
-
-        # 自己发送的消息，raw 可能不完整，只能返回最小结构
         message_type = "private" if record.detail_type == "private" else "group"
-
-        sender: JsonDict = {
-            "user_id": self.self_id,
-            "nickname": "",
-        }
-
         data: JsonDict = {
-            "time": int(record.created_at or int(time.time())),
+            "time": int(raw.get("time") or record.created_at),
             "message_type": message_type,
             "message_id": message_id,
             "real_id": message_id,
-            "sender": sender,
+            "sender": raw.get("sender") or {"user_id": self.self_id, "nickname": ""},
             "message": raw.get("message") or [],
         }
 
-        if message_type == "group" and record.area and record.channel:
-            group_id = self.ids.createId(
-                make_group_source(area=record.area, channel=record.channel)
-            ).number
-            data["group_id"] = group_id
+        if message_type == "group":
+            if "group_id" in raw:
+                data["group_id"] = raw["group_id"]
+            elif record.area and record.channel:
+                source = make_group_source(area=record.area, channel=record.channel)
+                data["group_id"] = self.ids.create_id(source).number
 
         return data
-
 
     async def get_stranger_info(self, params: Mapping[str, Any]) -> JsonDict:
         user_id = require_int(params, "user_id")
         uid = self._resolve_user_id(user_id)
         info: models.Profile = await self.oopz_bot.person.get_person_detail_full(uid)
         return {
-            "user_id": user_id,
+            "user_id": self.self_id if uid == self.ids.person_uid else user_id,
             "nickname": info.name,
             "sex": "unknown",
             "age": 0,
@@ -463,33 +368,23 @@ class OneBotV11Adapter:
 
     async def get_friend_list(self, params: Mapping[str, Any] | None = None) -> list[JsonDict]:
         friends = await self.oopz_bot.person.get_friendship()
-        result: list[JsonDict] = []
-        for friend in friends:
-            user_id = self.ids.createId(make_user_source(friend.uid)).number
-            result.append(
-                {
-                    "user_id": user_id,
-                    "nickname": friend.name,
-                    "remark": "",
-                    "extra": {
-                        "oopz_user_id": friend.uid,
-                    }
-                }
-            )
-        return result
+        return [
+            {
+                "user_id": self.ids.user_id(friend.uid),
+                "nickname": friend.name,
+                "remark": "",
+                "extra": {"oopz_user_id": friend.uid},
+            }
+            for friend in friends
+        ]
 
     async def get_group_info(self, params: Mapping[str, Any]) -> JsonDict:
         group_id = require_int(params, "group_id")
         area, channel = self._resolve_group_id(group_id)
-        name = channel
-        try:
-            setting = await self.oopz_bot.channels.get_channel_setting_info(channel=channel)
-            name = getattr(setting, "name", "") or channel
-        except Exception:
-            pass
+        setting = await self.oopz_bot.channels.get_channel_setting_info(channel=channel)
         return {
             "group_id": group_id,
-            "group_name": name,
+            "group_name": setting.name or channel,
             "member_count": 0,
             "max_member_count": 0,
             "extra": {
@@ -502,23 +397,20 @@ class OneBotV11Adapter:
         areas = await self.oopz_bot.areas.get_joined_areas()
         result: list[JsonDict] = []
 
-        for area_obj in areas:
-            area_id = getattr(area_obj, "area_id", "") or getattr(area_obj, "area", "") or getattr(area_obj, "id", "")
-            if not area_id:
-                continue
-
+        for area in areas:
+            area_id = area.area_id
             groups = await self.oopz_bot.areas.get_area_channels(area_id)
             for group in groups:
-                for channel_obj in group.channels:
-                    channel_id = getattr(channel_obj, "channel_id", "")
+                for channel in group.channels:
+                    channel_id = channel.channel_id
                     if not channel_id:
                         continue
 
-                    group_id = self.ids.createId(make_group_source(area=area_id, channel=channel_id)).number
+                    group_id = self.ids.create_id(make_group_source(area=area_id, channel=channel_id)).number
                     result.append(
                         {
                             "group_id": group_id,
-                            "group_name": getattr(channel_obj, "name", "") or channel_id,
+                            "group_name": channel.name or channel_id,
                             "member_count": 0,
                             "max_member_count": 0,
                             "extra": {
@@ -531,187 +423,131 @@ class OneBotV11Adapter:
         return result
 
     async def get_group_member_info(self, params: Mapping[str, Any]) -> JsonDict:
-        """
-        获取群成员信息。
-
-        OneBot v11 的 group member 是 QQ 群成员模型；
-        Oopz 没有完全等价的「频道成员名片 / 群头衔 / 入群时间」概念，
-        所以这里返回 v11 标准字段，并把 Oopz 原始字段作为扩展字段保留。
-        """
         group_id = require_int(params, "group_id")
-        user_id = require_int(params, "user_id")
-
         area, channel = self._resolve_group_id(group_id)
-        uid = self._resolve_user_id(user_id)
-
+        uid = self._resolve_user_id(require_int(params, "user_id"))
         info = await self.oopz_bot.person.get_person_info(uid)
         nicknames = await self.oopz_bot.areas.get_user_area_nicknames(area, uid)
-        aud: models.AreaUserDetail = await self.oopz_bot.areas.get_area_user_detail(area, uid)
+        detail = await self.oopz_bot.areas.get_area_user_detail(area, uid)
+        owner_roles = await self._owner_roles(area)
+        member = self._group_member(
+            info, group_id, area, channel, nicknames.get(uid, ""),
+            is_owner=any(role.role_id in owner_roles for role in detail.roles),
+        )
+        member["shut_up_timestamp"] = int(detail.disable_text_to or 0) // 1000
+        return member
 
-        area_info: models.AreaInfo = await self.oopz_bot.areas.get_area_info(area)
-        area_role_dict = {
-            role.role_id: role.name
-            for role in area_info.role_list
-        }
+    async def get_group_member_list(self, params: Mapping[str, Any]) -> list[JsonDict]:
+        group_id = require_int(params, "group_id")
+        area, channel = self._resolve_group_id(group_id)
+        members = await self.oopz_bot.areas.get_all_area_members(area)
+        roles = {member.uid: member.role for member in members if member.uid}
+        if not roles:
+            return []
 
-        ob_role = "member"
-        if aud.roles:
-            owned_role_ids = [role.role_id for role in aud.roles]
-            for role_id in owned_role_ids:
-                if area_role_dict.get(role_id) == "域主":
-                    ob_role = "owner"
+        uids = list(roles)
+        owner_roles = await self._owner_roles(area)
+        nicknames = await self.oopz_bot.areas.get_user_area_nicknames(area, uids)
+        users = await self.oopz_bot.person.get_person_infos_batch(uids)
+        return [
+            self._group_member(
+                info, group_id, area, channel, nicknames.get(info.uid, ""),
+                is_owner=roles[info.uid] in owner_roles,
+            )
+            for info in users
+        ]
 
-        response = {
+    async def _owner_roles(self, area: str) -> set[int]:
+        info = await self.oopz_bot.areas.get_area_info(area)
+        return {role.role_id for role in info.role_list if role.name == "域主"}
+
+    def _group_member(
+        self, info: models.UserInfo, group_id: int, area: str, channel: str, card: str, *, is_owner: bool,
+    ) -> JsonDict:
+        return {
             "group_id": group_id,
-            "user_id": user_id,
+            "user_id": self.ids.user_id(info.uid),
             "nickname": info.name,
-            "card": nicknames.get(uid, ""),
+            "card": card,
             "sex": "unknown",
             "age": 0,
             "area": "",
             "join_time": 0,
             "last_sent_time": 0,
             "level": str(info.memberLevel),
-            "role": ob_role,
+            "role": "owner" if is_owner else "member",
             "unfriendly": False,
             "title": "",
             "title_expire_time": 0,
             "card_changeable": False,
-            "shut_up_timestamp": 0 if aud.disable_text_to is None else int(aud.disable_text_to) // 1000,
             "extra": {
                 **model_to_userinfo_extra(info),
                 "oopz_area_id": area,
                 "oopz_channel_id": channel,
-                "oopz_user_id": uid,
+                "oopz_user_id": info.uid,
             },
         }
-        return response
-
-    async def get_group_member_list(self, params: Mapping[str, Any]) -> list[JsonDict]:
-        group_id = require_int(params, "group_id")
-        area, channel = self._resolve_group_id(group_id)
-
-
-        # 获取域的role list来判断是不是域主
-        area_info: models.AreaInfo = await self.oopz_bot.areas.get_area_info(area)
-        area_role_dict = {
-            role.role_id: role.name
-            for role in area_info.role_list
-        }
-
-        # 获取域的全部成员
-        member_infos = await self.oopz_bot.areas.get_all_area_members(area)
-
-        member_by_uid = {
-            member.uid: member
-            for member in member_infos
-            if getattr(member, "uid", None)
-        }
-
-
-        # 拿到oopz侧的uid来进行信息获取
-        oopz_uids = list(member_by_uid.keys())
-
-        if not oopz_uids:
-            return []
-
-        nicknames = await self.oopz_bot.areas.get_user_area_nicknames(area, oopz_uids)
-
-        oopz_user_infos = await self.oopz_bot.person.get_person_infos_batch(uids=oopz_uids)
-
-        result: list[JsonDict] = []
-
-        for user_info in oopz_user_infos:
-            if not user_info.uid:
-                continue
-
-            member_info = member_by_uid.get(user_info.uid)
-
-            ob_role = "member"
-            if member_info is not None:
-                if area_role_dict.get(member_info.role) == "域主":
-                    ob_role = "owner"
-            user_id = self.ids.createId(make_user_source(user_info.uid)).number
-            result.append({
-                "group_id": group_id,
-                "user_id": user_id,
-                "nickname": user_info.name,
-                "card": nicknames.get(user_info.uid, ""),
-                "sex": "unknown",
-                "age": 0,
-                "area": "",
-                "join_time": 0,
-                "last_sent_time": 0,
-                "level": str(user_info.memberLevel),
-                "role": ob_role,
-                "unfriendly": False,
-                "title": "",
-                "title_expire_time": 0,
-                "card_changeable": False,
-                "extra": {
-                    **model_to_userinfo_extra(user_info),
-                    "oopz_area_id": area,
-                    "oopz_channel_id": channel,
-                    "oopz_user_id": user_info.uid,
-                },
-            })
-
-        return result
 
     async def set_group_kick(self, params: Mapping[str, Any]) -> JsonDict:
         group_id = require_int(params, "group_id")
         user_id = require_int(params, "user_id")
-        reject_add_request = params.get("reject_add_request", False)
+        reject_add_request = "reject_add_request" in params and require_bool(params, "reject_add_request")
 
-        area, channel = self._resolve_group_id(group_id)
+        area, _ = self._resolve_group_id(group_id)
         uid = self._resolve_user_id(user_id)
 
-        if parse_bool(reject_add_request):
-            await self.oopz_bot.moderation.block_user_in_area(area, uid)
-            return {}
-        await self.oopz_bot.moderation.remove_from_area(area, uid)
+        if reject_add_request:
+            result = await self.oopz_bot.moderation.block_user_in_area(area, uid)
+        else:
+            result = await self.oopz_bot.moderation.remove_from_area(area, uid)
+        require_success(result, "set_group_kick failed")
         return {}
 
     async def set_group_ban(self, params: Mapping[str, Any]) -> JsonDict:
         group_id = require_int(params, "group_id")
         user_id = require_int(params, "user_id")
-        # OneBot v11 的 ban duration 单位是秒，Oopz 的 mute_user / mute_mic duration 单位是分钟，所以这里转换一下。
-        duration_seconds = int(params.get("duration", 0) or 0)
+        # OneBot 按秒计时，Oopz 按分钟选择禁言档位。
+        duration_seconds = require_int(params, "duration") if "duration" in params else 30 * 60
+        if duration_seconds < 0:
+            raise ValueError("duration must be non-negative")
 
-        area, channel = self._resolve_group_id(group_id)
+        area, _ = self._resolve_group_id(group_id)
         uid = self._resolve_user_id(user_id)
 
         if duration_seconds > 0:
-            duration_minutes = max(1, math.ceil(duration_seconds / 60))
-            await self.oopz_bot.moderation.mute_user(area, uid, duration_minutes)
+            result = await self.oopz_bot.moderation.mute_user(area, uid, math.ceil(duration_seconds / 60))
         else:
-            await self.oopz_bot.moderation.unmute_user(area, uid)
+            result = await self.oopz_bot.moderation.unmute_user(area, uid)
+        require_success(result, "set_group_ban failed")
         return {}
 
     async def set_group_name(self, params: Mapping[str, Any]) -> JsonDict:
         group_id = require_int(params, "group_id")
-        group_name = str(params.get("group_name", "")).strip()
+        group_name = params.get("group_name")
+        if not isinstance(group_name, str):
+            raise ValueError("group_name must be a string")
+        group_name = group_name.strip()
 
         if group_name == "":
             return {}
 
         area, channel = self._resolve_group_id(group_id)
 
-        await self.oopz_bot.channels.update_channel(area, channel, name=group_name)
+        result = await self.oopz_bot.channels.update_channel(area, channel, name=group_name)
+        require_success(result, "set_group_name failed")
         return {}
 
     async def set_group_leave(self, params: Mapping[str, Any]) -> JsonDict:
         group_id = require_int(params, "group_id")
-        # 暂时不接受is_dismiss参数
-
-        area, channel = self._resolve_group_id(group_id)
-        await self.oopz_bot.areas.leave_area(area)
+        area, _ = self._resolve_group_id(group_id)
+        result = await self.oopz_bot.areas.leave_area(area)
+        require_success(result, "set_group_leave failed")
         return {}
 
     async def set_friend_add_request(self, params: Mapping[str, Any]) -> JsonDict:
-        approve = require_bool(params, "approve")
+        approve = require_bool(params, "approve") if "approve" in params else True
         remark = str(params.get("remark") or "")
-        flag = str(params.get("flag", "")).strip()
+        flag = require_str(params, "flag")
 
         prefix = "oopz_friend_request:"
         if not flag.startswith(prefix):
@@ -734,19 +570,22 @@ class OneBotV11Adapter:
         except ValueError as exc:
             raise ValueError("invalid friend request flag: invalid request id") from exc
 
-        if approve:
-            await self.oopz_bot.person.post_friendship_response(uid, friend_request_id, True)
-            if remark:
-                await self.oopz_bot.person.set_user_remark_name(uid, remark)
-        else:
-            await self.oopz_bot.person.post_friendship_response(uid, friend_request_id, False)
+        result = await self.oopz_bot.person.post_friendship_response(uid, friend_request_id, approve)
+        require_success(result, "friend request failed")
+        if approve and remark:
+            result = await self.oopz_bot.person.set_user_remark_name(uid, remark)
+            require_success(result, "set friend remark failed")
         return {}
 
     def _resolve_user_id(self, user_id: int | str) -> str:
-        record = self.ids.try_resolve_id(user_id)
-        if record is None:
+        if str(user_id) == str(self.self_id):
+            uid = self.ids.person_uid
+        else:
+            record = self.ids.try_resolve_id(user_id)
+            uid = parse_user_source(record.source) if record else ""
+        if not uid:
             raise ValueError(f"unknown user_id: {user_id}")
-        return parse_user_source(record.source)
+        return uid
 
     def _resolve_group_id(self, group_id: int | str) -> tuple[str, str]:
         record = self.ids.try_resolve_id(group_id)
@@ -754,123 +593,47 @@ class OneBotV11Adapter:
             raise ValueError(f"unknown group_id: {group_id}")
         return parse_group_source(record.source)
 
-    def _resolve_send_parts(self, send_parts: V11SendParts) -> V11SendParts:
-        resolved_mentions: list[str] = []
-        resolved_parts: list[Any] = []
-
-        for part in send_parts.parts:
-            if isinstance(part, Mention):
-                uid = self._resolve_user_id(part.person)
-                resolved_mentions.append(uid)
-                resolved_parts.append(Mention(uid))
-            else:
-                resolved_parts.append(part)
-
-        for mention in send_parts.mention_list:
-            uid = self._resolve_user_id(mention)
-            if uid not in resolved_mentions:
-                resolved_mentions.append(uid)
-
-        return V11SendParts(
-            parts=resolved_parts,
-            mention_list=[MentionInfo(person=uid) for uid in resolved_mentions],
-            is_mention_all=send_parts.is_mention_all,
+    @staticmethod
+    def _message_location(params: Mapping[str, Any]) -> tuple[str, str]:
+        """发送和撤回共用同一套域、频道参数别名。"""
+        area_key = next((k for k in ("oopz_area_id", "area", "guild_id") if params.get(k)), None)
+        channel_key = next((k for k in ("oopz_channel_id", "channel_id") if params.get(k)), None)
+        return (
+            require_str(params, area_key) if area_key else "",
+            require_str(params, channel_key) if channel_key else "",
         )
 
-    async def _get_area_channels(self, area_id: str) -> list[Any]:
-        channels_service = getattr(self.oopz_bot, "channels", None)
-        if channels_service is None:
-            return []
+    def _send_parts(self, message: Any, auto_escape: Any) -> list[Any]:
+        if isinstance(message, str) and parse_bool(auto_escape):
+            parts = [message]
+        else:
+            parts = from_v11_message(message).parts
+        if not any(parts):
+            raise ValueError("message cannot be empty")
+        # 消息服务会从 Mention 和 MentionAll 自动生成提醒列表。
+        return [
+            Mention(self._resolve_user_id(part.person)) if isinstance(part, Mention) else part
+            for part in parts
+        ]
 
-        for method_name in ("get_area_channels", "get_channels", "list_channels"):
-            method = getattr(channels_service, method_name, None)
-            if method is None:
-                continue
-            try:
-                channels = await method(area=area_id)
-            except TypeError:
-                channels = await method(area_id)
-            if channels is None:
-                return []
-            if isinstance(channels, Mapping):
-                for key in ("channels", "data", "items", "list"):
-                    value = channels.get(key)
-                    if isinstance(value, list):
-                        return value
-                return []
-            return list(channels)
-
-        return []
-
-    def _get_payload_extra(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
-        extra = payload.get("extra")
-        if isinstance(extra, Mapping):
-            return extra
-
-        oopz_extra = payload.get("oopz_extra")
-        if isinstance(oopz_extra, Mapping):
-            return oopz_extra
-
-        return {}
-
-    def _save_message_event_mapping(self, payload: Mapping[str, Any]) -> None:
-        if payload.get("post_type") not in {"message"}:
-            return
-
-        mid = payload.get("message_id")
-
-        extra = self._get_payload_extra(payload)
-
-
-        original = str(extra.get("oopz_message_id") or "")
-
-        if not mid or not original:
-            return
-
-        area = str(payload.get("oopz_area_id") or extra.get("oopz_area_id") or "")
-        channel = str(payload.get("oopz_channel_id") or extra.get("oopz_channel_id") or "")
-        target = str(payload.get("oopz_target_id") or payload.get("oopz_user_id")
-                     or extra.get("oopz_target_id") or extra.get("oopz_user_id") or "")
-        user_id = str(payload.get("oopz_user_id") or extra.get("oopz_user_id") or "")
-
-        self._save_sent_mapping(
-            int(mid),
-            original,
-            detail_type=str(payload.get("message_type") or payload.get("notice_type") or "group"),
-            area=area,
-            channel=channel,
-            target=target,
-            user_id=user_id,
-            raw=payload,
+    def _save_sent_message(
+        self, result: models.MessageSendResult, message: Any, *, channel: str, area: str = "", target: str = "",
+    ) -> int:
+        message_id = self.ids.message_id(
+            area=area, channel=channel, message_id=result.message_id, private=bool(target),
         )
-
-    def _save_sent_mapping(
-            self,
-            message_id: int | str,
-            oopz_message_id: str,
-            *,
-            detail_type: str,
-            area: str = "",
-            channel: str = "",
-            target: str = "",
-            user_id: str = "",
-            timestamp: str = "",
-            raw: Mapping[str, Any] | None = None,
-    ) -> None:
         self.store.save(
             MessageRecord(
                 ob_message_id=str(message_id),
-                oopz_message_id=oopz_message_id,
-                detail_type=detail_type,
+                oopz_message_id=result.message_id,
+                detail_type="private" if target else "group",
                 area=area,
                 channel=channel,
                 target=target,
-                user_id=user_id,
-                created_at=parse_oopz_timestamp(timestamp),
-                raw=dict(raw or {}),
-            )
+                user_id=self.ids.person_uid,
+                created_at=parse_oopz_timestamp(result.timestamp),
+                raw={"message": message},
+            ),
+            from_send=True,
         )
-
-
-def truthy(value: Any) -> bool:
-    return value is True or str(value).lower() in {"true", "1", "yes"}
+        return message_id

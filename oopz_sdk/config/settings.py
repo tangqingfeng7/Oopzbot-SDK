@@ -97,9 +97,8 @@ class OneBotV11Config:
     """
     OneBot v11 适配配置。
 
-    注意：Oopz 是 area/channel 双层结构，而 v11 是 group 单层结构。
-    v11 的 group_id 默认映射为 Oopz channel_id；发送群消息时建议额外传
-    oopz_area_id/area/guild_id，或在 default_area 中配置默认 area。
+    v11 的 group_id 对应 Oopz 的域和频道。使用 get_group_list 返回的群号，
+    或在发送时同时提供 oopz_area_id 和 oopz_channel_id。
     """
 
     enabled: bool = False
@@ -199,6 +198,7 @@ class OopzConfig:
     auto_subscribe_joined_areas: bool = False # 加入后自动请求账号加入的所有域, 然后向websocket注册加入的域, 接受来自域的事件
 
     onebot_v11: OneBotV11Config = field(default_factory=OneBotV11Config)
+    onebot_v12: OneBotV12Config = field(default_factory=OneBotV12Config)
     _auth_relogin: Any = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

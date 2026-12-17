@@ -22,7 +22,7 @@ target/channel + message_id
 message_id
 ```
 
-并且两者使用的id的格式也有所不同所以。adapter 需要维护一张表，把 OneBot 的 `message_id` 还原成 Oopz 所需上下文。
+适配器通过消息映射表，从 OneBot 的 `message_id` 找回原消息 ID 和对应的频道或私信会话。
 
 ## v11：数字 ID 映射
 
@@ -32,11 +32,7 @@ v11 使用 `IdStore` 维护数字 ID。
 Oopz string source -> OneBot int32-like number
 ```
 
-默认数据库：
-
-```text
-.oopz_sdk/onebot_v11.sqlite3
-```
+v11 适配器默认将账号、用户、频道和消息映射保存在 `.oopz_sdk/onebot_v11.sqlite3`。单独构造 `IdStore()` 时，默认文件为 `.oopz_sdk/onebot_v11_id_map.sqlite3`。需要复用适配器的数字 ID 时，请使用 `adapter.ids` 或指定相同的 `db_path`。
 
 ### 生成逻辑
 
@@ -46,7 +42,7 @@ Oopz string source -> OneBot int32-like number
 ids.createId(123456).number  # 123456
 ```
 
-如果传入的是来自oopz的字符串 source：
+对于字符串标识，适配器按以下顺序分配数字 ID。
 
 1. 先查 SQLite 是否已有映射；
 2. 如果已有，返回旧数字；
@@ -56,10 +52,16 @@ ids.createId(123456).number  # 123456
 
 | source 类型 | 构造函数                                                     | 用途                  |
 |-----------|----------------------------------------------------------|---------------------|
-| self      | `make_self_source(uid)`                                  | 当前 bot 的 `self_id`。 |
-| user      | `make_user_source(uid)`                                  | v11 `user_id`。      |
-| group     | `make_group_source(area, channel)`                       | v11 `group_id`。     |
-| message   | `make_message_source(area, channel, target, message_id)` | v11 `message_id`。   |
+| self      | `make_self_source(account)`                              | 当前机器人的数字登录号。自定义标识优先，默认使用 Oopz UID。 |
+| user      | `make_user_source(uid)`                                  | 其他成员的 v11 `user_id`。当前账号使用 `self_id`。 |
+| group     | `make_group_source(area=area, channel=channel)` | v11 `group_id`。 |
+| message   | `make_message_source(area=area, channel=channel, target=target, message_id=message_id)` | v11 `message_id`。 |
+
+在适配器中，`adapter.ids.login_id` 是当前数字登录号。用 `adapter.ids.user_id(uid)` 转换成员 UID，传入本人 UID 会得到登录号，传入空字符串会得到 `0`。空 UID 不会分配用户号。
+
+单独构造 `IdStore` 时，用 `person_uid` 指定本人 UID。如果适配器配置了自定义标识，还需传入相同的 `self_id`。例如，`IdStore(db_path, person_uid=uid, self_id="music")` 会将 `uid` 映射到 `self:music` 的数字登录号。
+
+直接调用 `to_v11_event()` 时，`self_id` 传入映射前的账号标识，例如 `adapter.self_oopz_id`。传入的整数也按字符串标识映射。只覆盖单次事件的账号标识时，本人提及和私信消息 ID 会随之变化，适配器原来的登录号保持不变。
 
 ## Oopz 与 OneBot 模型差异
 
@@ -71,7 +73,7 @@ OneBot v11 是单层 `group_id`，Oopz 是 `area/channel` 双层结构。当前�
 Oopz area + channel -> OneBot v11 group_id
 ```
 
-因此 v11 的 `group_id` 更接近“area 下的某个 Oopz 频道”，而不是单纯的 Oopz area。
+每个 `group_id` 都对应一个域内的具体频道。
 
 ### v12 guild/channel 与 Oopz area/channel
 
@@ -123,35 +125,31 @@ detail_type | oopz_message_id | area | channel | target | user_id
 
 ## 映射生命周期
 
-消息映射会在这些场景保存：
+适配器收到 Oopz 消息事件或通过 OneBot 成功发送消息时，会把消息上下文写入 `MessageStore`。
 
-- adapter 收到 Oopz 消息事件；
-- adapter 收到 Oopz 撤回事件；
-- adapter 通过 OneBot action 发送消息成功。
+本人的消息回显和发送结果可能以任意顺序到达。v11 和 v12 都会保留收到的事件内容，稍后到达的发送结果仍能补上私信收件人。收到编辑事件后，映射中的消息内容会随之更新。
 
-可以调用维护 action 清理旧映射：
+私信的 `target` 在生成 ID 时使用 OneBot 机器人标识，消息记录另存实际收件人的 Oopz UID。v12 还使用原作者 UID。编辑或撤回通知缺少作者时，v12 从同一会话的消息记录中补上。这样，自己发送私信后可以用同一个 OneBot `message_id` 关联回显和撤回通知。
 
-=== "v11"
+收到撤回通知时，v11 用 `IdStore` 查找或分配数字 ID，v12 根据通知中的消息上下文计算字符串 ID。两者都不会为撤回通知新增 `MessageStore` 记录。仅收到撤回通知时，可以取得 `message_id`，但无法据此还原原消息内容。
 
-    ```json
-    {
-      "action": "cleanup_message_mapping",
-      "params": {
-        "older_than_seconds": 604800
-      }
-    }
-    ```
+两版都会把秒、毫秒或微秒时间戳转换成 Unix 秒。v11 使用整数秒，v12 保留小数部分。
 
-=== "v12"
+两个版本都可调用 `cleanup_message_mapping` 清理各自的旧消息映射。`older_than_seconds` 为非负整数，默认保留最近 7 天的记录。
 
-    ```json
-    {
-      "action": "cleanup_message_mapping",
-      "params": {
-        "older_than_seconds": 604800
-      }
-    }
-    ```
+!!! warning "清理全部消息映射"
+    数字 `0` 和字符串 `"0"` 都会清理当前所有消息映射。清理后，查询、引用或撤回旧消息可能缺少必要的上下文。此操作不会撤回平台消息，也不会删除 v11 的数字 ID 映射。
+
+按默认期限清理的请求如下。
+
+```json
+{
+  "action": "cleanup_message_mapping",
+  "params": {
+    "older_than_seconds": 604800
+  }
+}
+```
 
 ## 不要混用 v11 / v12 ID
 
@@ -162,6 +160,3 @@ v11 和 v12 可以同时启用，但它们不是同一套协议 ID。
 | v11 事件的数字 `message_id`  | v11 `delete_msg`、v11 `get_msg`。          |
 | v12 事件的字符串 `message_id` | v12 `delete_message`、v12 `reply`。        |
 | Oopz 原始 `messageId`     | Oopz SDK 原生 API；OneBot fallback 需要补充上下文。 |
-
-!!! danger "不要把 v12 message_id 传给 v11"
-v12 返回的 `oopz:...` 是字符串，v11 期望数字。直接混用会导致参数校验失败或找不到映射。
