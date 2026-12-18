@@ -36,10 +36,14 @@ def _segments(message: list[Mapping[str, Any]]) -> Iterator[tuple[str, Mapping[s
         raise ValueError("message must be text or a segment list")
     for seg in message:
         kind, data = segment_fields(seg)
-        if kind == "at":
-            kind = "mention_all" if data.get("qq") == "all" else "mention"
-        elif kind == "at_all":
+        if kind == "at_all" or (kind == "at" and data.get("qq") == "all"):
             kind = "mention_all"
+        elif kind in ("mention", "at"):
+            key = "user_id" if kind == "mention" else "qq"
+            uid = id_text(data.get(key))
+            if not uid:
+                raise InvalidSegment(f"{kind} requires {key}")
+            kind, data = "mention", {"user_id": uid}
         yield kind, data
 
 
@@ -75,9 +79,7 @@ def from_onebot_message(
             continue
 
         if seg_type == "mention":
-            user_id = id_text(data.get("user_id") or data.get("qq") or data.get("id"))
-            if not user_id:
-                raise InvalidSegment("mention requires user_id")
+            user_id = data["user_id"]
             if self_alias:
                 user_id = self_alias.get(user_id, user_id)
             parts.append(Mention(user_id).to_message_text())
@@ -85,7 +87,9 @@ def from_onebot_message(
             continue
 
         if seg_type == "reply":
-            reference_message_id = id_text(data.get("message_id") or data.get("id"))
+            if reference_message_id is not None:
+                raise InvalidSegment("message can only contain one reply")
+            reference_message_id = id_text(data.get("message_id"))
             if not reference_message_id:
                 raise InvalidSegment("reply requires message_id")
             continue
@@ -117,7 +121,7 @@ def alt_message(message: str | list[Mapping[str, Any]]) -> str:
         elif seg_type == "mention_all":
             result.append("@全体成员")
         elif seg_type == "mention":
-            result.append(f"@{data.get('user_id') or data.get('qq') or data.get('id') or ''}")
+            result.append(f"@{data['user_id']}")
         elif seg_type == "image":
             result.append("[图片]")
         elif seg_type == "reply":

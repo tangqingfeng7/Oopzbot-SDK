@@ -8,10 +8,10 @@ from urllib.request import url2pathname
 from oopz_sdk import models
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.models.segment import Image
-from oopz_sdk.utils.payload import coerce_bool
 
 if TYPE_CHECKING:
-    from .v12.types import MessageStore
+    from oopz_sdk import OopzBot
+    from .v12.types import MessageRecord, MessageStore
 
 
 class ActionResponse(TypedDict, total=False):
@@ -60,14 +60,36 @@ def require_str(data: Mapping[str, Any], key: str) -> str:
     return value
 
 
+def require_int(data: Mapping[str, Any], key: str) -> int:
+    value = data.get(key)
+    if value is None or value == "":
+        raise ValueError(f"{key} is required")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{key} must be an integer")
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f"{key} must be an integer") from None
+
+
+def require_bool(data: Mapping[str, Any], key: str) -> bool:
+    value = data.get(key)
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        value = value.strip().lower()
+        if value in ("true", "1", "yes", "y", "on"):
+            return True
+        if value in ("false", "0", "no", "n", "off"):
+            return False
+    raise ValueError(f"{key} must be a boolean")
+
+
 def parse_oopz_timestamp(value: str | int | float | None) -> float:
     """将秒、毫秒或微秒时间戳转换为 Unix 秒。"""
     if value is None or value == "":
         return time.time()
-    try:
-        timestamp = float(value)
-    except ValueError:
-        return time.time()
+    timestamp = float(value)
     if timestamp >= 10_000_000_000_000:
         return timestamp / 1_000_000
     if timestamp >= 10_000_000_000:
@@ -107,6 +129,22 @@ def private_recipient(store: "MessageStore", message_id: str | int, author: str,
     return record.target if record else ""
 
 
+async def private_channel(bot: "OopzBot", target: str, reply: "MessageRecord | None") -> str:
+    if reply is None:
+        return (await bot.messages.open_private_session(target)).session_id
+    if not reply.channel:
+        raise ValueError("missing private session ID for reply")
+
+    # 同一数据库可能保存多个登录账号与同一成员的私信。
+    if reply.user_id and reply.target:
+        same = {reply.user_id, reply.target} == {bot.config.person_uid, target}
+    else:
+        same = reply.channel == (await bot.messages.open_private_session(target)).session_id
+    if not same:
+        raise ValueError("reply must be in the same conversation")
+    return reply.channel
+
+
 def image_to_data(image: Image, file_field: str) -> dict[str, Any]:
     """v11 使用 file，v12 使用 file_id，其余图片属性相同。"""
     data = {file_field: image.file_key or image.url}
@@ -117,11 +155,18 @@ def image_to_data(image: Image, file_field: str) -> dict[str, Any]:
     return data
 
 
+def require_image_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("image requires an HTTP or HTTPS URL")
+    return url
+
+
 def image_from_data(data: Mapping[str, Any], file_field: str) -> Image:
     """将 OneBot 图片段中的本地 URI、上传文件 key 或下载地址转成图片。"""
     alias = "file_id" if file_field == "file" else "file"
-    file = data.get(file_field) or data.get(alias) or ""
-    url = data.get("url") or ""
+    file = data.get(file_field, data.get(alias, ""))
+    url = data.get("url", "")
     if not isinstance(file, str) or not isinstance(url, str):
         raise InvalidSegment(f"{file_field} and url must be strings")
     if not file and not url:
@@ -147,15 +192,31 @@ def image_from_data(data: Mapping[str, Any], file_field: str) -> Image:
         source = file
     if source is not None:
         file = url = ""
+
+    # 转发的图片段可能省略元数据，或把未提供的字段写成 null。
+    metadata: dict[str, Any] = {}
+    for key in ("display_name", "preview_file_key", "hash"):
+        value = data.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise InvalidSegment(f"image {key} must be a string")
+        metadata[key] = value
     try:
-        return Image(
-            file=source, file_key=file, url=url, width=data.get("width", 0),
-            height=data.get("height", 0), file_size=data.get("file_size", 0),
-            animated=coerce_bool(data.get("animated")), display_name=data.get("display_name") or "",
-            preview_file_key=data.get("preview_file_key") or "", hash=data.get("hash") or "",
-        )
-    except (TypeError, ValueError) as exc:
-        raise InvalidSegment("invalid image dimensions or file size") from exc
+        if url:
+            require_image_url(url)
+        for key in ("width", "height", "file_size"):
+            if data.get(key) is None:
+                continue
+            number = require_int(data, key)
+            if number < 0:
+                raise ValueError(f"{key} must be non-negative")
+            metadata[key] = number
+        if data.get("animated") is not None:
+            metadata["animated"] = require_bool(data, "animated")
+    except ValueError as exc:
+        raise InvalidSegment(str(exc)) from exc
+    return Image(file=source, file_key=file, url=url, **metadata)
 
 
 def model_to_userinfo_extra(model: models.UserInfo) -> dict[str, Any]:

@@ -7,39 +7,12 @@ from contextlib import closing
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
-from oopz_sdk.utils.payload import coerce_bool as parse_bool
-
-from ..utils import ActionResponse, failed, ok, require_str
+from ..utils import ActionResponse, failed, ok, require_int, require_str
 from ..utils import parse_oopz_timestamp as timestamp_seconds
 
 JsonDict = dict[str, Any]
-
-
-def require_int(data: Mapping[str, Any], key: str) -> int:
-    value = data.get(key)
-    if value is None or value == "":
-        raise ValueError(f"{key} is required")
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        raise ValueError(f"{key} must be an integer")
-    try:
-        return int(value)
-    except ValueError:
-        raise ValueError(f"{key} must be an integer") from None
-
-
-def require_bool(data: Mapping[str, Any], key: str) -> bool:
-    value = data.get(key)
-    if isinstance(value, int) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str):
-        value = value.strip().lower()
-        if value in ("true", "1", "yes", "y", "on"):
-            return True
-        if value in ("false", "0", "no", "n", "off"):
-            return False
-    raise ValueError(f"{key} must be a boolean")
 
 
 @dataclass(slots=True, frozen=True)
@@ -75,9 +48,13 @@ class IdStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        self._bind_account(person_uid, self_id or person_uid)
+
+    def _bind_account(self, person_uid: str, account: str) -> None:
         self.person_uid = person_uid
-        self.account = self_id or person_uid
-        self.login_id = self.create_id(make_self_source(self.account)).number if self.account else 0
+        self.account = account
+        self.login_id = self.create_id(make_self_source(account)).number if account else 0
+        self.member_id = self.create_id(make_user_source(person_uid)).number if person_uid else 0
 
     def for_account(self, person_uid: str, self_id: str) -> IdStore:
         """按事件指定的账号解析本人和提及，共用映射表，保留原账号绑定。"""
@@ -85,9 +62,7 @@ class IdStore:
         if self.person_uid == person_uid and self.account == account:
             return self
         ids = copy(self)
-        ids.person_uid = person_uid
-        ids.account = account
-        ids.login_id = self.create_id(make_self_source(account)).number
+        ids._bind_account(person_uid, account)
         return ids
 
     def user_id(self, uid: str) -> int:
@@ -119,12 +94,6 @@ class IdStore:
                     source TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_onebot_v11_id_map_number
-                ON onebot_v11_id_map(number)
                 """
             )
 
@@ -253,12 +222,13 @@ def parse_message_source(source: str) -> tuple[str, str, str, str]:
     if not source.startswith(prefix):
         raise ValueError(f"invalid message source: {source!r}")
 
-    rest = source.removeprefix(prefix)
-    parts = rest.split(":", 3)
-    if len(parts) != 4:
+    parts = source.removeprefix(prefix).split(":", 2)
+    if len(parts) != 3:
         raise ValueError(f"invalid message source: {source!r}")
-    area, channel, target, message_id = parts
-    if not message_id:
+    area, channel, tail = parts
+    # 私信的账号标识可以含冒号，原始消息 ID 位于末尾。
+    target, sep, message_id = tail.partition(":") if area else tail.rpartition(":")
+    if not sep or not message_id:
         raise ValueError(f"invalid message source: {source!r}")
     return area, channel, target, message_id
 

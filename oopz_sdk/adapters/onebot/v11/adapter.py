@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
+
+from PIL import UnidentifiedImageError
 
 from oopz_sdk.adapters.onebot.v12.types import MessageRecord, MessageStore
 from oopz_sdk.exceptions import OopzApiError
@@ -13,7 +14,7 @@ from oopz_sdk.models.segment import Mention
 from oopz_sdk.version import __version__
 
 from .event import to_v11_event
-from .message import from_v11_message
+from .message import Reply, from_v11_segment, message_segments, remap_mentions
 from .types import (
     ActionResponse,
     IdStore,
@@ -25,16 +26,13 @@ from .types import (
     parse_message_source,
     parse_oopz_timestamp,
     parse_user_source,
-    parse_bool,
-    require_bool,
     require_int,
     require_str,
 )
-from ..utils import model_to_userinfo_extra, model_to_profile_extra, require_success
+from ..events import EventPublisher
+from ..utils import model_to_userinfo_extra, model_to_profile_extra, private_channel, require_bool, require_success
 
 logger = logging.getLogger(__name__)
-
-EventSink = Callable[[JsonDict], Awaitable[None] | None]
 
 if TYPE_CHECKING:
     from oopz_sdk import OopzBot, models
@@ -42,7 +40,7 @@ if TYPE_CHECKING:
 ActionHandler = Callable[[Mapping[str, Any]], Awaitable[Any]]
 
 
-class OneBotV11Adapter:
+class OneBotV11Adapter(EventPublisher):
     """
     Oopz -> OneBot v11 适配器。
 
@@ -64,19 +62,13 @@ class OneBotV11Adapter:
             enable_set_group_leave_as_area_leave: bool = False,
             enable_set_group_kick_as_area_kick: bool = False,
     ) -> None:
-        self.oopz_bot = oopz_bot
+        super().__init__(oopz_bot)
         self.platform = platform
 
-        if db_path is None:
-            db_path = Path.cwd() / ".oopz_sdk" / "onebot_v11.sqlite3"
-
-        self.ids = IdStore(db_path, person_uid=oopz_bot.config.person_uid, self_id=str(self_oopz_id))
+        self.store = MessageStore(db_path, version=11)
+        self.ids = IdStore(self.store.db_path, person_uid=oopz_bot.config.person_uid, self_id=str(self_oopz_id))
         self.self_oopz_id = self.ids.account
         self.self_id = self.ids.login_id
-        self.store = MessageStore(db_path, version=11)
-
-        self._event_sinks: list[EventSink] = []
-        self._event_queue: deque[JsonDict] = deque(maxlen=1000)
 
         self.enable_area_scoped_group_ban = enable_area_scoped_group_ban
         self.enable_set_group_leave_as_area_leave = enable_set_group_leave_as_area_leave
@@ -143,34 +135,17 @@ class OneBotV11Adapter:
         )
         if isinstance(event, MessageEvent):
             msg = event.message
+            raw = payload
+            if msg.mention_list:
+                raw = {**payload, "message": remap_mentions(payload["message"], self.self_id, self.ids.member_id)}
             self.store.save(MessageRecord(
                 ob_message_id=str(payload["message_id"]), oopz_message_id=msg.message_id,
                 detail_type=payload["message_type"],
                 area="" if event.is_private else msg.area, channel=msg.channel,
-                target=payload["extra"].get("oopz_target_id", ""), user_id=msg.sender_id,
-                created_at=payload["time"], raw=payload,
+                target=payload["extra"]["oopz_target_id"] if event.is_private else "", user_id=msg.sender_id,
+                created_at=payload["time"], raw=raw,
             ))
-        self._event_queue.append(payload)
-        logger.debug("emit onebot v11 event: %s", payload)
-
-        for sink in list(self._event_sinks):
-            try:
-                result = sink(payload)
-                if result is not None:
-                    await result
-            except Exception:
-                logger.exception("failed to emit onebot v11 event")
-
-        return payload
-
-    def add_event_sink(self, sink: EventSink) -> None:
-        self._event_sinks.append(sink)
-
-    def remove_event_sink(self, sink: EventSink) -> None:
-        try:
-            self._event_sinks.remove(sink)
-        except ValueError:
-            pass
+        return await self._publish(payload)
 
     async def call_action_payload(self, payload: Mapping[str, Any]) -> ActionResponse:
         action = payload.get("action")
@@ -199,6 +174,8 @@ class OneBotV11Adapter:
         try:
             data = await handler(params or {})
             return ok(data, echo=echo)
+        except UnidentifiedImageError:
+            return failed(self.bad_request_code, "invalid image data", echo=echo)
         except ValueError as exc:
             return failed(self.bad_request_code, str(exc), echo=echo)
         except NotImplementedError as exc:
@@ -229,11 +206,6 @@ class OneBotV11Adapter:
     async def can_send_record(self, params: Mapping[str, Any]) -> JsonDict:
         return {"yes": False}
 
-    async def get_latest_events(self, params: Mapping[str, Any]) -> list[JsonDict]:
-        limit = int(params.get("limit") or 0)
-        events = list(self._event_queue)
-        return events[-limit:] if limit > 0 else events
-
     async def cleanup_message_mapping(self, params: Mapping[str, Any]) -> JsonDict:
         return {"deleted": self.store.cleanup(params.get("older_than_seconds"))}
 
@@ -246,8 +218,9 @@ class OneBotV11Adapter:
         }
 
     async def send_msg(self, params: Mapping[str, Any]) -> JsonDict:
-        message_type = str(params.get("message_type") or "")
-        if not message_type:
+        if "message_type" in params:
+            message_type = params["message_type"]
+        else:
             group = params.get("group_id") is not None
             private = params.get("user_id") is not None
             if group == private:
@@ -261,14 +234,13 @@ class OneBotV11Adapter:
 
     async def send_private_msg(self, params: Mapping[str, Any]) -> JsonDict:
         user_id = require_int(params, "user_id")
-        message = params.get("message")
-
-        parts = self._send_parts(message, params.get("auto_escape"))
+        message, parts, reply = self._send_parts(params)
         target = self._resolve_user_id(user_id)
-        messages = self.oopz_bot.messages
-        session = await messages.open_private_session(target)
-        result = await messages.send_private_message(*parts, target=target, channel=session.session_id)
-        message_id = self._save_sent_message(result, message, channel=session.session_id, target=target)
+        channel = await private_channel(self.oopz_bot, target, reply)
+        result = await self.oopz_bot.messages.send_private_message(
+            *parts, target=target, channel=channel, reference_message_id=reply.oopz_message_id if reply else None,
+        )
+        message_id = self._save_sent_message(result, message, channel=channel, target=target)
         return {"message_id": message_id}
 
     async def send_group_msg(self, params: Mapping[str, Any]) -> JsonDict:
@@ -283,10 +255,10 @@ class OneBotV11Adapter:
         if not area or not channel:
             raise ValueError("unknown group_id; provide oopz_area_id and oopz_channel_id")
 
-        message = params.get("message")
-
-        parts = self._send_parts(message, params.get("auto_escape"))
-        result = await self.oopz_bot.messages.send_message(*parts, area=area, channel=channel)
+        message, parts, reply = self._send_parts(params, area=area, channel=channel)
+        result = await self.oopz_bot.messages.send_message(
+            *parts, area=area, channel=channel, reference_message_id=reply.oopz_message_id if reply else None,
+        )
 
         message_id = self._save_sent_message(result, message, area=area, channel=channel)
         return {"message_id": message_id}
@@ -333,19 +305,22 @@ class OneBotV11Adapter:
         if record is None:
             raise ValueError(f"message mapping not found: {message_id}")
 
-        raw = record.raw or {}
-
-        message_type = "private" if record.detail_type == "private" else "group"
+        raw = record.raw
+        message = raw.get("message")
+        if not isinstance(message, list):
+            raise ValueError(f"message content unavailable: {message_id}")
+        sender = raw.get("sender", {"nickname": ""})
+        sender["user_id"] = self.ids.user_id(record.user_id)
         data: JsonDict = {
-            "time": int(raw.get("time") or record.created_at),
-            "message_type": message_type,
+            "time": int(raw.get("time", record.created_at)),
+            "message_type": record.detail_type,
             "message_id": message_id,
             "real_id": message_id,
-            "sender": raw.get("sender") or {"user_id": self.self_id, "nickname": ""},
-            "message": raw.get("message") or [],
+            "sender": sender,
+            "message": remap_mentions(message, self.ids.member_id, self.self_id),
         }
 
-        if message_type == "group":
+        if record.detail_type == "group":
             if "group_id" in raw:
                 data["group_id"] = raw["group_id"]
             elif record.area and record.channel:
@@ -546,31 +521,16 @@ class OneBotV11Adapter:
 
     async def set_friend_add_request(self, params: Mapping[str, Any]) -> JsonDict:
         approve = require_bool(params, "approve") if "approve" in params else True
-        remark = str(params.get("remark") or "")
+        remark = params.get("remark", "")
+        if not isinstance(remark, str):
+            raise ValueError("remark must be a string")
         flag = require_str(params, "flag")
-
-        prefix = "oopz_friend_request:"
-        if not flag.startswith(prefix):
-            raise ValueError("invalid friend request flag")
-
-        rest = flag[len(prefix):]
-        parts = rest.split(":", 1)
-
-        if len(parts) != 2:
-            raise ValueError("invalid friend request flag")
-
-        request_id_text, uid = parts
+        prefix, _, rest = flag.partition(":")
+        request_id_text, _, uid = rest.partition(":")
         uid = uid.strip()
-
-        if not uid:
-            raise ValueError("invalid friend request flag: missing uid")
-
-        try:
-            friend_request_id = int(request_id_text)
-        except ValueError as exc:
-            raise ValueError("invalid friend request flag: invalid request id") from exc
-
-        result = await self.oopz_bot.person.post_friendship_response(uid, friend_request_id, approve)
+        if prefix != "oopz_friend_request" or not uid:
+            raise ValueError("invalid friend request flag")
+        result = await self.oopz_bot.person.post_friendship_response(uid, int(request_id_text), approve)
         require_success(result, "friend request failed")
         if approve and remark:
             result = await self.oopz_bot.person.set_user_remark_name(uid, remark)
@@ -603,21 +563,28 @@ class OneBotV11Adapter:
             require_str(params, channel_key) if channel_key else "",
         )
 
-    def _send_parts(self, message: Any, auto_escape: Any) -> list[Any]:
-        if isinstance(message, str) and parse_bool(auto_escape):
-            parts = [message]
-        else:
-            parts = from_v11_message(message)
+    def _send_parts(
+        self, params: Mapping[str, Any], *, area: str = "", channel: str = "",
+    ) -> tuple[list[JsonDict], list[Any], MessageRecord | None]:
+        auto_escape = "auto_escape" in params and require_bool(params, "auto_escape")
+        message = message_segments(params.get("message"), auto_escape=auto_escape)
+        parts = []
+        reply = None
+        for part in map(from_v11_segment, message):
+            if isinstance(part, Reply):
+                if reply is not None:
+                    raise ValueError("message can only contain one reply")
+                reply = self.store.get_reply(str(part.message_id), "group" if area else "private", area, channel)
+            elif isinstance(part, Mention):
+                parts.append(Mention(self._resolve_user_id(part.person)))
+            else:
+                parts.append(part)
         if not any(parts):
             raise ValueError("message cannot be empty")
-        # 消息服务会从 Mention 和 MentionAll 自动生成提醒列表。
-        return [
-            Mention(self._resolve_user_id(part.person)) if isinstance(part, Mention) else part
-            for part in parts
-        ]
+        return message, parts, reply
 
     def _save_sent_message(
-        self, result: models.MessageSendResult, message: Any, *, channel: str, area: str = "", target: str = "",
+        self, result: models.MessageSendResult, message: list[JsonDict], *, channel: str, area: str = "", target: str = "",
     ) -> int:
         message_id = self.ids.message_id(
             area=area, channel=channel, message_id=result.message_id, private=bool(target),
@@ -632,7 +599,7 @@ class OneBotV11Adapter:
                 target=target,
                 user_id=self.ids.person_uid,
                 created_at=parse_oopz_timestamp(result.timestamp),
-                raw={"message": message},
+                raw={"message": remap_mentions(message, self.self_id, self.ids.member_id)},
             ),
             from_send=True,
         )

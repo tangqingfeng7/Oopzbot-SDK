@@ -19,10 +19,10 @@ async def on_recall(event: NoticeEvent) -> None:
     if isinstance(event, ChannelMessageDeleteEvent):
         print("频道消息撤回", event.channel_id, event.message_id)
     elif isinstance(event, PrivateMessageDeleteEvent):
-        extra = getattr(event, "extra", {})
+        extra = event.extra
         print(
-            "私信撤回", extra.get("oopz_channel_id") or "未知", event.message_id,
-            "原作者 UID", extra.get("oopz_user_id") or "未知", "收件人 UID", extra.get("oopz_target_id") or "未知",
+            "私信撤回", extra["oopz_channel_id"], event.message_id,
+            "原作者 UID", extra["oopz_user_id"] or "未知", "收件人 UID", extra["oopz_target_id"] or "未知",
         )
 
 

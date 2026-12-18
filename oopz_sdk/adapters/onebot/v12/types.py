@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -54,7 +54,7 @@ class MessageRecord:
     user_id: str = ""
 
     created_at: float = 0.0
-    raw: dict[str, Any] | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
 
 
 class MessageStore:
@@ -107,11 +107,20 @@ class MessageStore:
             )
             conn.commit()
 
+    def _matches_id(self, message_id: str) -> bool:
+        if self._version == 11:
+            return message_id.isascii() and message_id.isdecimal()
+        if self._version == 12:
+            return message_id.startswith("oopz:")
+        return bool(message_id)
+
     def save(self, record: MessageRecord, *, from_send: bool = False) -> MessageRecord:
+        if not self._matches_id(str(record.ob_message_id)):
+            raise ValueError(f"invalid message ID for this store: {record.ob_message_id!r}")
         if not record.created_at:
             record.created_at = time.time()
 
-        raw_json = json.dumps(record.raw or {}, ensure_ascii=False)
+        raw_json = json.dumps(record.raw, ensure_ascii=False)
 
         # 回显可能先到。发送结果仍要补上收件人，但不能覆盖已保存的事件和后续编辑。
         with self._lock, closing(self._connect()) as conn:
@@ -135,7 +144,7 @@ class MessageStore:
                     area = excluded.area,
                     channel = excluded.channel,
                     target = excluded.target,
-                    user_id = excluded.user_id,
+                    user_id = CASE WHEN excluded.user_id = '' THEN message_map.user_id ELSE excluded.user_id END,
                     raw_json = CASE WHEN ? THEN message_map.raw_json ELSE excluded.raw_json END
                 """,
                 (
@@ -157,11 +166,7 @@ class MessageStore:
 
     def get(self, ob_message_id: str) -> MessageRecord | None:
         ob_message_id = str(ob_message_id or "")
-        if not ob_message_id:
-            return None
-        if self._version == 11 and not (ob_message_id.isascii() and ob_message_id.isdecimal()):
-            return None
-        if self._version == 12 and not ob_message_id.startswith("oopz:"):
+        if not self._matches_id(ob_message_id):
             return None
 
         with self._lock, closing(self._connect()) as conn:
@@ -177,11 +182,6 @@ class MessageStore:
         if row is None:
             return None
 
-        try:
-            raw = json.loads(row["raw_json"] or "{}")
-        except json.JSONDecodeError:
-            raw = {}
-
         return MessageRecord(
             ob_message_id=row["ob_message_id"],
             oopz_message_id=row["oopz_message_id"],
@@ -190,9 +190,21 @@ class MessageStore:
             channel=row["channel"],
             target=row["target"],
             user_id=row["user_id"],
-            created_at=float(row["created_at"] or 0),
-            raw=raw,
+            created_at=row["created_at"],
+            raw=json.loads(row["raw_json"]),
         )
+
+    def get_reply(
+        self, message_id: str, detail_type: str, area: str = "", channel: str = "",
+    ) -> MessageRecord:
+        record = self.get(message_id)
+        if record is None:
+            raise ValueError(f"message mapping not found: {message_id}")
+        if record.detail_type != detail_type or (
+            detail_type != "private" and (record.area, record.channel) != (area, channel)
+        ):
+            raise ValueError("reply must be in the same conversation")
+        return record
 
     def get_author(self, message_id: str, detail_type: str, area: str, channel: str) -> str:
         """编辑或撤回缺少作者时，按原消息所在的会话查找。"""

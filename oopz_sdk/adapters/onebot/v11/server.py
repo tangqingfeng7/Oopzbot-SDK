@@ -15,13 +15,22 @@ from aiohttp import (
     WSMsgType, web,
 )
 
-from .types import JsonDict, parse_bool
-from ..server import close_connections, handle_ws_action, reverse_ws_loop
+from .message import message_segments
+from .types import JsonDict
+from ..server import MAX_ACTION_SIZE, close_connections, handle_ws_action, json_response, reverse_ws_loop, start_listener
+from ..utils import require_bool
 
 WsRole = Literal["api", "event", "universal"]
 WebSocket: TypeAlias = web.WebSocketResponse | ClientWebSocketResponse
 
 logger = logging.getLogger(__name__)
+
+
+def _has_content(segment: Any) -> bool:
+    match segment:
+        case {"type": "reply"} | {"type": "text", "data": {"text": ""}}:
+            return False
+    return True
 
 
 @dataclass(slots=True)
@@ -75,7 +84,7 @@ class OneBotV11Server:
         self.adapter = adapter
         self.config = config or OneBotV11ServerConfig()
 
-        self.app = web.Application()
+        self.app = web.Application(client_max_size=MAX_ACTION_SIZE)
         self.runner: web.AppRunner | None = None
         self.site: web.TCPSite | None = None
 
@@ -92,16 +101,7 @@ class OneBotV11Server:
                 return
 
             if self.config.enable_http or self.config.enable_ws:
-                self.runner = web.AppRunner(self.app)
-                try:
-                    await self.runner.setup()
-                    self.site = web.TCPSite(self.runner, host=self.config.host, port=self.config.port)
-                    await self.site.start()
-                except BaseException:
-                    await self.runner.cleanup()
-                    self.runner = None
-                    self.site = None
-                    raise
+                self.runner, self.site = await start_listener(self.app, self.config.host, self.config.port)
                 logger.info(
                     "OneBot v11 server started at http://%s:%s",
                     self.config.host,
@@ -119,19 +119,7 @@ class OneBotV11Server:
 
     async def stop(self) -> None:
         async with self._lifecycle:
-            session, self._session = self._session, None
-            if session is None:
-                return
-            self.adapter.remove_event_sink(self.broadcast_event)
-            try:
-                await close_connections(session, self._reverse_tasks, self._ws_clients)
-            finally:
-                self._reverse_tasks.clear()
-                self._ws_clients.clear()
-                if self.runner is not None:
-                    await self.runner.cleanup()
-                    self.runner = None
-                    self.site = None
+            await close_connections(self)
 
     def _setup_routes(self) -> None:
         if self.config.enable_ws:
@@ -166,7 +154,7 @@ class OneBotV11Server:
 
         response = await self.adapter.call_action(action, params)
         status = 404 if response["retcode"] == 1404 else 200
-        return self._json_response(response, status=status)
+        return json_response(response, status=status)
 
     @staticmethod
     async def _read_http_params(request: web.Request) -> tuple[JsonDict, int | None]:
@@ -219,7 +207,7 @@ class OneBotV11Server:
         if auth_status != 200:
             return web.Response(status=auth_status)
 
-        ws = web.WebSocketResponse(heartbeat=30)
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_ACTION_SIZE)
         await ws.prepare(request)
         logger.info("OneBot v11 forward WebSocket connected: role=%s", role)
         await self._serve_ws(ws, role)
@@ -315,12 +303,9 @@ class OneBotV11Server:
     def _quick_actions(event: JsonDict, text: str) -> Iterator[tuple[str, JsonDict]]:
         if not text.strip():
             return
-        try:
-            op = json.loads(text)
-        except json.JSONDecodeError:
-            return
+        op = json.loads(text)
         if not isinstance(op, Mapping):
-            return
+            raise ValueError("OneBot v11 quick operation must be an object")
 
         if event.get("request_type") == "friend" and "approve" in op:
             yield "set_friend_add_request", {
@@ -332,25 +317,19 @@ class OneBotV11Server:
         if message_type not in ("private", "group"):
             return
         user_id, group_id = event.get("user_id"), event.get("group_id")
-        content = op.get("reply")
-        if isinstance(content, dict):
-            content = [content]
-        if isinstance(content, list):
-            # 先过滤空文字段，避免自动提及把空回复变成一条单独的 @。
-            content = [seg for seg in content if seg != {"type": "text", "data": {"text": ""}}]
-        if isinstance(content, (str, list)) and content:
-            reply = {"message": content, "auto_escape": parse_bool(op.get("auto_escape"))}
+        reply = op.get("reply")
+        content = []
+        if reply is not None:
+            auto_escape = "auto_escape" in op and require_bool(op, "auto_escape")
+            content = message_segments(reply, auto_escape=auto_escape)
+        # 先判断回复本身有无内容，避免只带引用时单独发送提及。
+        if any(_has_content(seg) for seg in content):
             if message_type == "private" and user_id:
-                yield "send_private_msg", {"user_id": user_id, **reply}
+                yield "send_private_msg", {"user_id": user_id, "message": content}
             elif message_type == "group" and group_id is not None:
-                if user_id and parse_bool(op.get("at_sender"), default=True):
-                    if isinstance(content, str) and reply["auto_escape"]:
-                        content = [{"type": "text", "data": {"text": content}}]
-                    if isinstance(content, list):
-                        reply["message"] = [{"type": "at", "data": {"qq": user_id}}, *content]
-                    else:
-                        reply["message"] = f"[CQ:at,qq={user_id}]{content}"
-                yield "send_group_msg", {"group_id": group_id, **reply}
+                if user_id and ("at_sender" not in op or require_bool(op, "at_sender")):
+                    content.insert(0, {"type": "at", "data": {"qq": user_id}})
+                yield "send_group_msg", {"group_id": group_id, "message": content}
         if op.get("delete") is True and event.get("message_id") is not None:
             yield "delete_msg", {"message_id": event["message_id"]}
         if message_type != "group" or group_id is None or not user_id:
@@ -428,14 +407,6 @@ class OneBotV11Server:
             "meta_event_type": "lifecycle",
             "sub_type": "connect",
         }
-
-    @staticmethod
-    def _json_response(data: Any, *, status: int = 200) -> web.Response:
-        return web.Response(
-            text=json.dumps(data, ensure_ascii=False),
-            status=status,
-            content_type="application/json",
-        )
 
     @staticmethod
     async def _ws_send_json(ws: WebSocket, data: Any) -> None:

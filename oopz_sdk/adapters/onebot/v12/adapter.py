@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import base64
 import logging
 import time
-from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 from uuid import uuid4
 
+from PIL import UnidentifiedImageError
+
 from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.models.event import HeartbeatEvent, ServerIdEvent
+from oopz_sdk.models.segment import Image
 from oopz_sdk.version import __version__
-from ..utils import InvalidSegment, model_to_userinfo_extra, model_to_profile_extra, require_success
+from ..events import EventPublisher
+from ..utils import (
+    InvalidSegment, model_to_userinfo_extra, model_to_profile_extra, private_channel, require_image_url, require_success,
+)
 from .event import to_onebot_event
 from .message import from_onebot_message
 from .types import (
@@ -34,14 +40,20 @@ BAD_PARAM = 10003
 BAD_SEGMENT_DATA = 10006
 INTERNAL_HANDLER_ERROR = 20002
 
-EventSink = Callable[[JsonDict], Awaitable[None] | None]
 ActionHandler = Callable[[Mapping[str, Any]], Awaitable[Any]]
 
 if TYPE_CHECKING:
     from oopz_sdk import OopzBot, models
 
 
-class OneBotV12Adapter:
+def _require_text(params: Mapping[str, Any], key: str) -> str:
+    value = params.get(key)
+    if not isinstance(value, str) or not (trimmed := value.strip()):
+        raise ValueError(f"{key} must be a non-empty string")
+    return trimmed
+
+
+class OneBotV12Adapter(EventPublisher):
     """
     Oopz -> OneBot v12 适配器。
     """
@@ -57,7 +69,7 @@ class OneBotV12Adapter:
         platform: str = "oopz",
         db_path: str | Path | None = None,
     ) -> None:
-        self.oopz_bot = oopz_bot
+        super().__init__(oopz_bot)
         self.platform = platform
         self.person_uid = oopz_bot.config.person_uid
         self.self_id = self_id or self.person_uid
@@ -65,8 +77,6 @@ class OneBotV12Adapter:
         self._self_alias = {self.self_id: self.person_uid}
 
         self.store = MessageStore(db_path, version=12)
-        self._event_sinks: list[EventSink] = []
-        self._event_queue: deque[JsonDict] = deque(maxlen=1000)
 
         self._actions: dict[str, ActionHandler] = self._build_actions()
         oopz_bot.on_ready(self._send_status_update)
@@ -85,6 +95,7 @@ class OneBotV12Adapter:
             "get_version": self.get_version,
 
             "send_message": self.send_message,
+            "upload_file": self.upload_file,
 
             "delete_message": self.delete_message,
             "recall_message": self.delete_message,
@@ -129,29 +140,6 @@ class OneBotV12Adapter:
 
         return await self._publish(payload)
 
-    async def _publish(self, payload: JsonDict) -> JsonDict:
-        self._event_queue.append(payload)
-        logger.debug("emit onebot v12 event: %s", payload)
-
-        for sink in list(self._event_sinks):
-            try:
-                result = sink(payload)
-                if result is not None:
-                    await result
-            except Exception:
-                logger.exception("failed to emit onebot v12 event")
-
-        return payload
-
-    def add_event_sink(self, sink: EventSink) -> None:
-        self._event_sinks.append(sink)
-
-    def remove_event_sink(self, sink: EventSink) -> None:
-        try:
-            self._event_sinks.remove(sink)
-        except ValueError:
-            pass
-
     # ------------------------------------------------------------------
     # Action 入口
     # ------------------------------------------------------------------
@@ -189,6 +177,9 @@ class OneBotV12Adapter:
             return ok(data, echo=echo)
         except NotImplementedError as exc:
             return failed(UNSUPPORTED_ACTION, str(exc), echo=echo)
+        except UnidentifiedImageError:
+            code = BAD_PARAM if action == "upload_file" else BAD_SEGMENT_DATA
+            return failed(code, "invalid image data", echo=echo)
         except InvalidSegment as exc:
             return failed(BAD_SEGMENT_DATA, str(exc), echo=echo)
         except ValueError as exc:
@@ -202,11 +193,6 @@ class OneBotV12Adapter:
     async def get_supported_actions(self, params: Mapping[str, Any]) -> list[str]:
         return list(self._actions)
 
-    async def get_latest_events(self, params: Mapping[str, Any]) -> list[JsonDict]:
-        limit = int(params.get("limit") or 0)
-        events = list(self._event_queue)
-        return events[-limit:] if limit > 0 else events
-
     async def cleanup_message_mapping(self, params: Mapping[str, Any]) -> JsonDict:
         return {"deleted": self.store.cleanup(params.get("older_than_seconds"))}
 
@@ -217,41 +203,55 @@ class OneBotV12Adapter:
     def _user_id(self, uid: str) -> str:
         return self.self_id if uid == self.person_uid else uid
 
+    async def upload_file(self, params: Mapping[str, Any]) -> JsonDict:
+        """NoneBot 插件先上传图片，再把返回的 file_id 放进图片段。"""
+        name = _require_text(params, "name")
+        kind = params.get("type")
+        if kind == "path":
+            image = Image(file=Path(_require_text(params, "path")))
+        elif kind == "data":
+            image = Image(file=base64.b64decode(_require_text(params, "data"), validate=True))
+        elif kind == "url":
+            image = Image(url=require_image_url(_require_text(params, "url")))
+        else:
+            raise ValueError("upload_file type must be path, data or url")
+        image.display_name = name
+        uploaded = await self.oopz_bot.media.prepare_image(image)
+        return {"file_id": uploaded.file_key}
+
     async def send_message(self, params: Mapping[str, Any]) -> JsonDict:
         detail_type = require_str(params, "detail_type")
-        parts = from_onebot_message(params.get("message", ""), self_alias=self._self_alias)
+        parts = from_onebot_message(params.get("message"), self_alias=self._self_alias)
         if not any(parts.parts):
             raise ValueError("message cannot be empty")
-        reference = parts.reference_message_id
-        if reference:
-            record = self.store.get(reference)
-            if record is not None:
-                reference = record.oopz_message_id
-            elif reference.startswith("oopz:"):
-                raise ValueError(f"message mapping not found: {reference}")
-
-        messages = self.oopz_bot.messages
-        area = target = ""
+        area = channel = target = ""
         if detail_type == "private":
             target = self._resolve_user_id(params)
-            channel = (await messages.open_private_session(target)).session_id
-            result = await messages.send_private_message(
-                *parts.parts, channel=channel, target=target,
-                mention_list=parts.mention_list, is_mention_all=parts.is_mention_all,
-                reference_message_id=reference,
-            )
         elif detail_type == "channel":
             area = require_str(params, "guild_id")
             channel = require_str(params, "channel_id")
-            result = await messages.send_message(
-                *parts.parts, area=area, channel=channel,
-                mention_list=parts.mention_list, is_mention_all=parts.is_mention_all,
-                reference_message_id=reference,
-            )
         elif detail_type == "group":
             raise NotImplementedError("use detail_type='channel' with guild_id and channel_id")
         else:
             raise ValueError(f"unsupported detail_type: {detail_type!r}")
+
+        reference = parts.reference_message_id
+        record = None
+        if reference is not None:
+            record = self.store.get_reply(reference, detail_type, area, channel)
+            reference = record.oopz_message_id
+
+        messages = self.oopz_bot.messages
+        options = {
+            "mention_list": parts.mention_list,
+            "is_mention_all": parts.is_mention_all,
+            "reference_message_id": reference,
+        }
+        if target:
+            channel = await private_channel(self.oopz_bot, target, record)
+            result = await messages.send_private_message(*parts.parts, channel=channel, target=target, **options)
+        else:
+            result = await messages.send_message(*parts.parts, area=area, channel=channel, **options)
 
         author = self.person_uid
         message_id = make_ob_message_id(
@@ -340,7 +340,7 @@ class OneBotV12Adapter:
 
         return [
             {
-                "user_id": friend.uid,
+                "user_id": self._user_id(friend.uid),
                 "user_name": friend.name,
                 "user_displayname": "",
                 "user_remark": remarks.get(friend.uid, ""),
@@ -431,7 +431,7 @@ class OneBotV12Adapter:
 
     async def set_guild_name(self, params: Mapping[str, Any]) -> None:
         guild_id = require_str(params, "guild_id")
-        guild_name = require_str(params, "guild_name")
+        guild_name = _require_text(params, "guild_name")
 
         result = await self.oopz_bot.areas.edit_area_name(area=guild_id, name=guild_name)
         require_success(result, "set_guild_name failed")
@@ -535,7 +535,7 @@ class OneBotV12Adapter:
     async def set_channel_name(self, params: Mapping[str, Any]) -> None:
         guild_id = require_str(params, "guild_id")
         channel_id = require_str(params, "channel_id")
-        channel_name = require_str(params, "channel_name")
+        channel_name = _require_text(params, "channel_name")
 
         result = await self.oopz_bot.channels.update_channel(
             area=guild_id,

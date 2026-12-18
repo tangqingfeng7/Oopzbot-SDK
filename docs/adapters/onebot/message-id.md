@@ -59,6 +59,8 @@ ids.createId(123456).number  # 123456
 
 在适配器中，`adapter.ids.login_id` 是当前数字登录号。用 `adapter.ids.user_id(uid)` 转换成员 UID，传入本人 UID 会得到登录号，传入空字符串会得到 `0`。空 UID 不会分配用户号。
 
+频道消息的提及在库中使用固定成员号，查询时将当前账号的成员号转成登录号。这样修改 `self_id` 不会改变原消息的作者和提及对象。
+
 单独构造 `IdStore` 时，用 `person_uid` 指定本人 UID。如果适配器配置了自定义标识，还需传入相同的 `self_id`。例如，`IdStore(db_path, person_uid=uid, self_id="music")` 会将 `uid` 映射到 `self:music` 的数字登录号。
 
 直接调用 `to_v11_event()` 时，`self_id` 传入映射前的账号标识，例如 `adapter.self_oopz_id`。传入的整数也按字符串标识映射。只覆盖单次事件的账号标识时，本人提及和私信消息 ID 会随之变化，适配器原来的登录号保持不变。
@@ -139,7 +141,7 @@ detail_type | oopz_message_id | area | channel | target | user_id
 
 两版的 `db_path` 指向同一个 SQLite 文件时，v11 只读取和清理数字 ID 的消息，v12 只读取和清理以 `oopz:` 开头的消息。私信编辑或撤回缺少作者时，v12 也只查本版记录。
 
-直接使用 `MessageStore(path)` 可以保存自定义消息 ID。此时查询和清理作用于整张消息表。两版共用文件时，使用对应的 `adapter.store`，或在构造 `MessageStore` 时指定 `version=11` 或 `version=12`。
+直接使用 `MessageStore(path)` 可以保存自定义消息 ID。此时查询和清理作用于整张消息表。两版共用文件时，使用对应的 `adapter.store`，或在构造 `MessageStore` 时指定 `version=11` 或 `version=12`。指定版本后，`save()` 写入其他格式的 ID 会抛出 `ValueError`，已有记录保持不变。
 
 !!! warning "清理全部消息映射"
     数字 `0` 和字符串 `"0"` 都会清理当前协议的所有消息记录。清理后，查询、引用或撤回旧消息可能缺少必要的上下文。此操作不会撤回平台消息，也不会删除 v11 的数字 ID 映射。
@@ -161,6 +163,6 @@ v11 和 v12 可以同时启用，但它们不是同一套协议 ID。
 
 | 来源                      | 可用于                                      |
 |-------------------------|------------------------------------------|
-| v11 事件的数字 `message_id`  | v11 `delete_msg`、v11 `get_msg`。          |
+| v11 事件的数字 `message_id`  | v11 `delete_msg`、`get_msg`、`reply` 段的 `id`。 |
 | v12 事件的字符串 `message_id` | v12 `delete_message`、v12 `reply`。        |
-| Oopz 原始 `messageId`     | Oopz SDK 原生 API；OneBot fallback 需要补充上下文。 |
+| Oopz 原始 `messageId`     | Oopz SDK 原生 API。通过 OneBot 撤回频道消息时可补充域和频道 ID，引用时使用对应协议的消息 ID。 |

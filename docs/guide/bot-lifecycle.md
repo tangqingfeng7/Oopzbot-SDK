@@ -48,9 +48,13 @@ asyncio.run(main())
 
 如果程序需要先停收网关消息、等已接收的命令处理完，可以在网关运行期间调用 `await bot.ws.stop()`。网关离线后，REST、语音和适配器仍可使用。此时和网络断线一样，v12 会等待离线 Webhook 响应并处理返回的动作，整体停机的 2 秒时限不适用。等 `bot.run()` 返回并处理完剩余命令后，再调用 `await bot.stop()` 释放资源。
 
-如果用 `asyncio.create_task(bot.start())` 启动 Bot，取消任务后要等待它退出。SDK 会停止凭据续期并释放连接，随后可以再次调用同一个 Bot 的 `start()`。直接使用 `OopzWSClient` 时也可以这样重启。取消连接任务后，关闭回调中的 `reconnecting` 为 `False`。
+如果用 `asyncio.create_task(bot.start())` 启动 Bot，取消任务后要等待它退出。SDK 会停止凭据续期并释放连接，随后可以再次调用同一个 Bot 的 `start()`。
 
-`bot.start()` 异常退出时也会停止语音、退出频道并关闭适配器和 REST 客户端。消息或语音回调抛出 `OopzAuthError` 时，Bot 会调用 `@bot.on_error`，清理完成后由 `bot.start()` 抛出原异常。处理完鉴权错误后，可再次启动同一个 Bot。单独使用 `bot.voice` 时，语音回调鉴权失败也会自动退房并关闭语音后端。
+在 `on_error` 执行期间取消启动任务、在 `offline` 回调里调用 `await bot.ws.stop()` 取消重连，或在离线通知期间发生不可恢复的鉴权错误时，Bot 的 `on_close` 都会收到 `reconnecting=False`。
+
+直接使用 `OopzWSClient` 时，取消后同样要等待任务结束再重启。如果在异步错误回调执行期间取消，底层关闭通知可能仍带有取消前的重连计划。以连接任务是否退出判断最终状态。
+
+`bot.start()` 异常退出时也会停止语音、退出频道并关闭适配器和 REST 客户端。消息回调、语音回调或通过 OneBot 的 `add_event_sink()` 注册的消息接收器抛出 `OopzAuthError` 时，Bot 会调用 `@bot.on_error`，清理完成后由 `bot.start()` 抛出原异常。处理完鉴权错误后，可再次启动同一个 Bot。单独使用 `bot.voice` 时，语音回调鉴权失败也会自动退房并关闭语音后端。
 
 ## 事件注册方式
 

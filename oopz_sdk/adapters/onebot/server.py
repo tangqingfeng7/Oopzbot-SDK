@@ -1,12 +1,11 @@
-"""OneBot v11 和 v12 共用的 WebSocket 动作解析和反向连接。"""
+"""OneBot v11 和 v12 的 HTTP 响应、WebSocket 通信和停机清理。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from collections.abc import Iterable
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import ClientConnectorError, ClientSession, ClientWebSocketResponse, WSServerHandshakeError, web
 
@@ -14,24 +13,51 @@ from .utils import ActionResponse, failed
 
 if TYPE_CHECKING:
     from .v11.adapter import OneBotV11Adapter
+    from .v11.server import OneBotV11Server
     from .v12.adapter import OneBotV12Adapter
+    from .v12.server import OneBotV12Server
 
 logger = logging.getLogger(__name__)
 
+# 按完整动作计量，图片经过 Base64 编码后体积增加约三分之一。
+MAX_ACTION_SIZE = 16 * 1024 * 1024
 
-async def close_connections(
-    session: ClientSession,
-    reverse_tasks: list[asyncio.Task[None]],
-    clients: Iterable[web.WebSocketResponse | ClientWebSocketResponse],
-) -> None:
-    # 反向连接由 ws_connect 的上下文关闭，正向连接由服务端发起关闭握手。
-    for task in reverse_tasks:
-        task.cancel()
-    forward = [ws.close() for ws in clients if isinstance(ws, web.WebSocketResponse)]
+
+def json_response(data: Any, *, status: int = 200) -> web.Response:
+    return web.Response(text=json.dumps(data, ensure_ascii=False), status=status, content_type="application/json")
+
+
+async def start_listener(app: web.Application, host: str, port: int) -> tuple[web.AppRunner, web.TCPSite]:
+    runner = web.AppRunner(app)
     try:
-        await asyncio.gather(*reverse_tasks, *forward, return_exceptions=True)
+        await runner.setup()
+        site = web.TCPSite(runner, host=host, port=port)
+        await site.start()
+    except BaseException:
+        await runner.cleanup()
+        raise
+    return runner, site
+
+
+async def close_connections(server: OneBotV11Server | OneBotV12Server) -> None:
+    session, server._session = server._session, None
+    if session is None:
+        return
+    server.adapter.remove_event_sink(server.broadcast_event)
+    try:
+        async with session:
+            # 反向连接由 ws_connect 的上下文关闭，正向连接由服务端发起关闭握手。
+            for task in server._reverse_tasks:
+                task.cancel()
+            forward = [ws.close() for ws in server._ws_clients if isinstance(ws, web.WebSocketResponse)]
+            await asyncio.gather(*server._reverse_tasks, *forward, return_exceptions=True)
     finally:
-        await session.close()
+        server._reverse_tasks.clear()
+        server._ws_clients.clear()
+        if server.runner is not None:
+            await server.runner.cleanup()
+            server.runner = None
+            server.site = None
 
 
 async def handle_ws_action(adapter: OneBotV11Adapter | OneBotV12Adapter, data: str | bytes) -> ActionResponse:
@@ -58,7 +84,9 @@ async def reverse_ws_loop(
     failures = 0
     while not session.closed:
         try:
-            async with session.ws_connect(url, headers=headers, protocols=protocols, heartbeat=30) as ws:
+            async with session.ws_connect(
+                url, headers=headers, protocols=protocols, heartbeat=30, max_msg_size=MAX_ACTION_SIZE,
+            ) as ws:
                 failures = 0
                 await serve(ws)
         except ClientConnectorError as exc:

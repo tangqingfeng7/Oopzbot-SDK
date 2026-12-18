@@ -15,7 +15,7 @@ from aiohttp import (
 
 from oopz_sdk.version import __version__
 
-from ..server import close_connections, handle_ws_action, reverse_ws_loop
+from ..server import MAX_ACTION_SIZE, close_connections, handle_ws_action, json_response, reverse_ws_loop, start_listener
 from ..utils import failed
 
 JsonDict = dict[str, Any]
@@ -64,7 +64,7 @@ class OneBotV12Server:
         self.adapter = adapter
         self.config = config or OneBotV12ServerConfig()
 
-        self.app = web.Application()
+        self.app = web.Application(client_max_size=MAX_ACTION_SIZE)
         self.runner: web.AppRunner | None = None
         self.site: web.TCPSite | None = None
 
@@ -81,16 +81,7 @@ class OneBotV12Server:
                 return
 
             if self.config.enable_http or self.config.enable_ws:
-                self.runner = web.AppRunner(self.app)
-                try:
-                    await self.runner.setup()
-                    self.site = web.TCPSite(self.runner, host=self.config.host, port=self.config.port)
-                    await self.site.start()
-                except BaseException:
-                    await self.runner.cleanup()
-                    self.runner = None
-                    self.site = None
-                    raise
+                self.runner, self.site = await start_listener(self.app, self.config.host, self.config.port)
                 logger.info(
                     "OneBot v12 server started at http://%s:%s%s",
                     self.config.host,
@@ -109,19 +100,7 @@ class OneBotV12Server:
 
     async def stop(self) -> None:
         async with self._lifecycle:
-            session, self._session = self._session, None
-            if session is None:
-                return
-            self.adapter.remove_event_sink(self.broadcast_event)
-            try:
-                await close_connections(session, self._reverse_tasks, self._ws_clients)
-            finally:
-                self._reverse_tasks.clear()
-                self._ws_clients.clear()
-                if self.runner is not None:
-                    await self.runner.cleanup()
-                    self.runner = None
-                    self.site = None
+            await close_connections(self)
 
     def _setup_routes(self) -> None:
         base = self._base_path()
@@ -151,17 +130,17 @@ class OneBotV12Server:
         if self.runner is not None and self._session is None:
             raise web.HTTPServiceUnavailable()
         if not isinstance(body, Mapping):
-            return self._json_response(failed(self.adapter.bad_request_code, "request body must be object"))
+            return json_response(failed(self.adapter.bad_request_code, "request body must be object"))
 
         if action is None:
-            return self._json_response(await self.adapter.call_action_payload(body))
-        return self._json_response(await self.adapter.call_action(action, body))
+            return json_response(await self.adapter.call_action_payload(body))
+        return json_response(await self.adapter.call_action(action, body))
 
     async def _handle_ws(self, request: web.Request) -> web.StreamResponse:
         if not self._check_auth(request):
             return web.Response(status=401)
 
-        ws = web.WebSocketResponse(heartbeat=30)
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_ACTION_SIZE)
         await ws.prepare(request)
         logger.info("OneBot v12 forward WebSocket connected")
         await self._serve_ws(ws)
@@ -304,11 +283,3 @@ class OneBotV12Server:
             return True
         protocols = request.headers.get("Sec-WebSocket-Protocol", "")
         return token in (protocol.strip() for protocol in protocols.split(","))
-
-    @staticmethod
-    def _json_response(data: Any, *, status: int = 200) -> web.Response:
-        return web.Response(
-            text=json.dumps(data, ensure_ascii=False),
-            status=status,
-            content_type="application/json",
-        )

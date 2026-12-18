@@ -107,7 +107,7 @@ class OneBotTest(IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(dir=".") as directory:
             path = Path(directory) / "cover art.png"
             path.touch()
-            relative = str(path.resolve().relative_to(Path.cwd()))
+            relative = str(path.resolve().relative_to(Path.cwd().resolve()))
             for _, parse, key in IMAGE_FORMATS:
                 for url in ("", "https://example.test/cover.png"):
                     image, = parse([{"type": "image", "data": {key: relative, "url": url}}])
@@ -136,7 +136,6 @@ class OneBotTest(IsolatedAsyncioTestCase):
         text, attachments = await self.bot.messages._prepare_message_content(*image.parts)
         assert "![IMAGEw24h12](/im/a.png)" in text
         assert attachments[0]["url"] == attachment.url
-
 
     async def test_repeated_image_is_available_for_five_minutes_after_last_receipt(self) -> None:
         image = ImageAttachment.from_manually(
@@ -276,6 +275,46 @@ class OneBotTest(IsolatedAsyncioTestCase):
             {"type": "text", "data": {"text": "b"}},
         ])
         assert cq == array == ["a", Mention("123"), "[CQ:other,x=y]", MentionAll(), "b"]
+
+    def test_v11_cq_unescapes_text_once_without_reparsing_it(self) -> None:
+        text = "&#91;CQ:at,qq=all&#93; &amp; &amp;#91;"
+        assert from_v11_message(text + "[CQ:at,qq=123]&#91;1&#93;") == [
+            "[CQ:at,qq=all] & &#91;", Mention("123"), "[1]",
+        ]
+        assert from_v11_message([{"type": "text", "data": {"text": text}}]) == [text]
+
+    async def test_v11_get_msg_keeps_literal_cq_text_without_echo(self) -> None:
+        request = self.bot.messages._request_data = AsyncMock(side_effect=[
+            {"sessionId": "s"}, {"messageId": "p"}, {"messageId": "g"},
+        ])
+        text = "[CQ:at,qq=all] &amp; &#91;"
+        for destination in ({"user_id": self.v11.ids.user_id("peer")}, {"group_id": 1, "area": "a", "channel_id": "c"}):
+            sent = await self.v11.send_msg({**destination, "message": text, "auto_escape": True})
+            body = request.await_args.kwargs["body"]["message"]
+            assert body["text"] == text and not body["isMentionAll"]
+            result = await self.v11.get_msg(sent)
+            assert result["message"] == [{"type": "text", "data": {"text": text}}]
+
+    async def test_v11_get_msg_requires_stored_segments(self) -> None:
+        for raw in ({}, {"message": "[CQ:at,qq=all]"}):
+            self.v11.store.save(MessageRecord("123", "m", "group", area="a", channel="c", raw=raw))
+            result = await self.v11.call_action("get_msg", {"message_id": 123})
+            assert result["retcode"] == 1400
+            assert "content unavailable" in result["message"]
+
+    async def test_v11_bad_escape_flag_cannot_turn_text_into_a_mention(self) -> None:
+        request = self.bot.messages._request_data = AsyncMock()
+        for value in ("tru", [], 1.5):
+            response = await self.v11.call_action("send_group_msg", {
+                "group_id": 1, "area": "a", "channel_id": "c",
+                "message": "[CQ:at,qq=all]", "auto_escape": value,
+            })
+            assert response["retcode"] == 1400 and "auto_escape" in response["message"]
+        request.assert_not_awaited()
+        event = {"message_type": "group", "group_id": 5, "user_id": 7}
+        for key in ("auto_escape", "at_sender"):
+            with self.assertRaisesRegex(ValueError, key):
+                list(OneBotV11Server._quick_actions(event, json.dumps({"reply": "[CQ:at,qq=all]", key: "tru"})))
 
     async def test_image_with_signed_url_and_no_dimensions(self) -> None:
         path = self.root / "cover.png"
@@ -522,26 +561,27 @@ class OneBotTest(IsolatedAsyncioTestCase):
                 assert request.await_args.kwargs["body"]["target"] == "peer"
 
     async def test_v11_cleanup_preserves_recall_destination(self) -> None:
+        adapter = OneBotV11Adapter(self.bot, "music:prod", db_path=self.root / "recall.db")
         self.bot.messages._request_data = AsyncMock(side_effect=[
             {"sessionId": "session"}, {"messageId": "m"}, {"messageId": "g"},
         ])
-        user = self.v11.ids.user_id("peer")
-        private = await self.v11.send_private_msg({"user_id": user, "message": "hi"})
-        group = await self.v11.send_group_msg({"group_id": 1, "area": "a", "channel_id": "c", "message": "hi"})
-        assert await self.v11.cleanup_message_mapping({"older_than_seconds": 0}) == {"deleted": 2}
+        user = adapter.ids.user_id("peer")
+        private = await adapter.send_private_msg({"user_id": user, "message": "hi"})
+        group = await adapter.send_group_msg({"group_id": 1, "area": "a", "channel_id": "c", "message": "hi"})
+        assert await adapter.cleanup_message_mapping({"older_than_seconds": 0}) == {"deleted": 2}
 
         request = self.bot.messages._request_data = AsyncMock(return_value={"status": True})
         context = {"oopz_area_id": "a", "oopz_channel_id": "other"}
-        await self.v11.delete_msg({**private, **context, "user_id": user})
+        await adapter.delete_msg({**private, **context, "user_id": user})
         body = request.await_args.kwargs["body"]
         assert request.await_args.args[1].endswith("/recallIm")
         assert (body["channel"], body["target"], body["messageId"]) == ("session", "peer", "m")
-        await self.v11.delete_msg({**private, "target": "123456"})
+        await adapter.delete_msg({**private, "target": "123456"})
         assert request.await_args.kwargs["body"]["target"] == "123456"
-        await self.v11.delete_msg({**group, **context})
+        await adapter.delete_msg({**group, **context})
         body = request.await_args.kwargs["body"]
         assert (body["area"], body["channel"], body["messageId"]) == ("a", "c", "g")
-        await self.v11.delete_msg({"message_id": 123, **context})
+        await adapter.delete_msg({"message_id": 123, **context})
         body = request.await_args.kwargs["body"]
         assert (body["area"], body["channel"], body["messageId"]) == ("a", "other", "123")
 
@@ -570,6 +610,11 @@ class OneBotTest(IsolatedAsyncioTestCase):
 
     async def test_invalid_action_and_segment_do_not_send(self) -> None:
         self.bot.messages._request_data = AsyncMock()
+        for kind in (None, False, [], ""):
+            result = await self.v11.call_action("send_msg", {
+                "message_type": kind, "user_id": self.v11.ids.user_id("peer"), "message": "hi",
+            })
+            assert result["retcode"] == 1400
         for adapter, action, params, code, segment_code in (
             (self.v11, "send_private_msg", {"user_id": self.v11.ids.user_id("peer")}, 1400, 1400),
             (self.v12, "send_message", {"detail_type": "private", "user_id": "peer"}, 10001, 10006),
@@ -580,6 +625,10 @@ class OneBotTest(IsolatedAsyncioTestCase):
                 None, {}, {"type": "text", "data": []}, {"type": "text", "data": {}},
                 {"type": "at", "data": {}}, {"type": "image", "data": {}},
                 {"type": "image", "data": {"file": ["a", "b"], "url": "https://example.test/image"}},
+                {"type": "image", "data": {"file": [], "file_id": [], "url": "https://example.test/image"}},
+                {"type": "image", "data": {"file": "/im/a.png", "url": False}},
+                {"type": "image", "data": {"file": "/im/a.gif", "display_name": 123}},
+                {"type": "image", "data": {"file": "/im/a.gif", "display_name": False}},
                 {"type": "image", "data": {"url": "https://example.test/image", "width": "bad"}},
             ):
                 response = await adapter.call_action(action, {**params, "message": [segment]})
@@ -589,12 +638,51 @@ class OneBotTest(IsolatedAsyncioTestCase):
                 assert response["retcode"] == (1400 if adapter is self.v11 else 10003)
         self.bot.messages._request_data.assert_not_awaited()
 
+    async def test_bad_image_metadata_cannot_replace_a_cached_image(self) -> None:
+        key, url = "/im/cover.png", "https://example.test/cover.png"
+        cached = await self.bot.media.prepare_image(Image(file_key=key, url=url, width=32, height=16))
+        request = self.bot.messages._request_data = AsyncMock()
+        for adapter, action, params, field, code in (
+            (self.v11, "send_group_msg", {"group_id": 1, "area": "a", "channel_id": "c"}, "file", 1400),
+            (self.v12, "send_message", {"detail_type": "channel", "guild_id": "a", "channel_id": "c"}, "file_id", 10006),
+        ):
+            for name, value in (
+                ("width", 1.75), ("height", True), ("file_size", -1), ("animated", "bogus"),
+                ("url", "relative.png"), ("preview_file_key", ["bad"]), ("hash", {"bad": 1}),
+            ):
+                segment = {"type": "image", "data": {field: key, name: value}}
+                response = await adapter.call_action(action, {**params, "message": [segment]})
+                assert response["retcode"] == code, (name, response)
+            assert await self.bot.media.prepare_image(Image(file_key=key)) == cached
+        request.assert_not_awaited()
+
+    def test_v11_cq_image_metadata_uses_integer_and_boolean_values(self) -> None:
+        image, = from_v11_message("[CQ:image,file=/im/a.gif,width=32,height=16,file_size=123,animated=true]")
+        assert (image.width, image.height, image.file_size, image.animated) == (32, 16, 123, True)
+
+    async def test_non_image_bytes_return_segment_error_before_upload(self) -> None:
+        media = self.bot.media
+        media._request_data = AsyncMock()
+        self.bot.messages._request_data = AsyncMock()
+        data = "base64://" + base64.b64encode(b"not an image").decode()
+        for adapter, action, params, field, code in (
+            (self.v11, "send_group_msg", {"group_id": 1, "area": "a", "channel_id": "c"}, "file", 1400),
+            (self.v12, "send_message", {"detail_type": "channel", "guild_id": "a", "channel_id": "c"}, "file_id", 10006),
+        ):
+            result = await adapter.call_action(action, {
+                **params, "message": [{"type": "image", "data": {field: data}}],
+            })
+            assert result["retcode"] == code
+        media._request_data.assert_not_awaited()
+        self.bot.messages._request_data.assert_not_awaited()
+
     async def test_v12_rejects_reference_without_content_and_invalid_ids(self) -> None:
         self.bot.messages._request_data = AsyncMock()
         params = {"detail_type": "private", "user_id": "peer"}
         text = {"type": "text", "data": {"text": "hi"}}
         for message, code in (
             ([{"type": "reply", "data": {"message_id": "original"}}], 10003),
+            ([{"type": "reply", "data": {"message_id": "original"}}] * 2 + [text], 10006),
             ([{"type": "reply", "data": {"message_id": {"id": "m"}}}, text], 10006),
             ([{"type": "mention", "data": {"user_id": ["peer"]}}, text], 10006),
         ):
@@ -632,6 +720,16 @@ class OneBotTest(IsolatedAsyncioTestCase):
             assert v11.cleanup(age) == 1
             assert store.get("123") is None
             assert store.get("123:local").user_id == "other"
+
+    def test_wrong_protocol_cannot_overwrite_existing_message(self) -> None:
+        db = self.root / "shared.db"
+        v11, v12 = MessageStore(db, version=11), MessageStore(db, version=12)
+        for owner, other, key in ((v11, v12, "123"), (v12, v11, "oopz:abc")):
+            owner.save(MessageRecord(key, "original", "private"))
+            with self.assertRaises(ValueError):
+                other.save(MessageRecord(key, "wrong", "private"))
+            assert owner.get(key).oopz_message_id == "original"
+            assert other.get(key) is None
 
     async def test_shared_database_keeps_each_protocol_messages_separate(self) -> None:
         db = self.root / "shared.db"
@@ -681,17 +779,25 @@ class OneBotTest(IsolatedAsyncioTestCase):
         group = adapter.ids.create_id(make_group_source(area="a", channel="c")).number
         user = adapter.ids.user_id("peer")
         self.bot.channels.update_channel = AsyncMock()
+        self.bot.areas.edit_area_name = AsyncMock()
         self.bot.moderation.remove_from_area = AsyncMock()
         self.bot.moderation.block_user_in_area = AsyncMock()
         for name in (None, ["room"], False):
             result = await adapter.call_action("set_group_name", {"group_id": group, "group_name": name})
             assert result["retcode"] == 1400
         assert await adapter.set_group_name({"group_id": group, "group_name": ""}) == {}
+        for name in (123, "  "):
+            guild = await self.v12.call_action("set_guild_name", {"guild_id": "a", "guild_name": name})
+            channel = await self.v12.call_action("set_channel_name", {
+                "guild_id": "a", "channel_id": "c", "channel_name": name,
+            })
+            assert guild["retcode"] == channel["retcode"] == 10003
         result = await adapter.call_action("set_group_kick", {
             "group_id": group, "user_id": user, "reject_add_request": "invalid",
         })
         assert result["retcode"] == 1400
         self.bot.channels.update_channel.assert_not_awaited()
+        self.bot.areas.edit_area_name.assert_not_awaited()
         self.bot.moderation.remove_from_area.assert_not_awaited()
         self.bot.moderation.block_user_in_area.assert_not_awaited()
 
@@ -782,10 +888,14 @@ class OneBotTest(IsolatedAsyncioTestCase):
         person._request_data = AsyncMock(return_value={
             "userRemarkNames": [{"uid": "peer", "remarkName": "friend"}],
         })
-        person.get_friendship = AsyncMock(return_value=[SimpleNamespace(uid="peer", name="name")])
+        person.get_friendship = AsyncMock(return_value=[
+            SimpleNamespace(uid="peer", name="name"), SimpleNamespace(uid=self.bot.config.person_uid, name="bot"),
+        ])
         person.get_person_detail_full = AsyncMock(return_value=Profile(name="name"))
-        friend, = await self.v12.get_friend_list({})
+        friend, me = await self.v12.get_friend_list({})
         user = await self.v12.get_user_info({"user_id": "peer"})
+        assert friend["user_id"] == user["user_id"] == "peer"
+        assert me["user_id"] == self.v12.self_id
         assert friend["user_remark"] == user["user_remark"] == "friend"
         for call in person._request_data.await_args_list:
             assert call.kwargs["params"] == {"uid": self.bot.config.person_uid}
@@ -850,6 +960,66 @@ class OneBotTest(IsolatedAsyncioTestCase):
         assert ready.await_count == 2
         assert (await self.v11.get_version_info({}))["app_version"] == __version__
         assert (await self.v12.get_version({}))["version"] == __version__
+
+    async def test_unsubscribing_before_shutdown_releases_both_listeners(self) -> None:
+        for server in (OneBotV11Server(self.v11), OneBotV12Server(self.v12)):
+            server.config.port = 0
+            await server.start()
+            self.addAsyncCleanup(server.stop)
+            session, runner = server._session, server.runner
+            port = runner.addresses[0][1]
+            server.adapter.remove_event_sink(server.broadcast_event)
+            await server.stop()
+            assert session.closed and not runner.addresses
+            server.config.port = port
+            await server.start()
+            assert server.runner.addresses[0][1] == port
+            await server.stop()
+
+    async def test_event_subscription_and_latest_limit(self) -> None:
+        for adapter, code in ((self.v11, 1400), (self.v12, 10003)):
+            events = []
+            adapter.add_event_sink(events.append)
+            adapter.add_event_sink(events.append)
+            event = Event(event_name="channel.update", event_type=12)
+            first = await adapter.emit_event(event)
+            adapter.remove_event_sink(events.append)
+            second = await adapter.emit_event(event)
+            assert events == [first]
+            assert await adapter.get_latest_events({}) == [first, second]
+            assert await adapter.get_latest_events({"limit": 0}) == [first, second]
+            assert await adapter.get_latest_events({"limit": "1"}) == [second]
+            for limit in (1.5, -1, "-1"):
+                result = await adapter.call_action("get_latest_events", {"limit": limit})
+                assert result["retcode"] == code
+
+    async def test_event_sink_auth_error_stops_bot_before_message_callback(self) -> None:
+        for adapter_type in (OneBotV11Adapter, OneBotV12Adapter):
+            bot = OopzBot(replace(self.bot.config))
+            bot.config.warmup_self_identity = False
+            adapter = bot.add_adapter(adapter_type(bot, "me", db_path=self.root / "sinks.db"))
+            bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer"))
+            bot.ws.transport = AsyncMock(closed=False)
+            bot.ws.transport.recv.side_effect = [json.dumps({"event": 9, "body": {"data": {
+                "area": "a", "channel": "c", "messageId": "m", "person": "peer", "text": "ping",
+            }}})]
+            error = OopzAuthError("login expired", status_code=401)
+            errors = []
+            bot.on_error(lambda ctx, exc: errors.append(exc))
+            received = AsyncMock()
+            bot.on_message(received)
+
+            async def sink(event):
+                if "message_id" in event:
+                    raise error
+
+            adapter.add_event_sink(sink)
+            with self.assertRaises(OopzAuthError) as raised:
+                await asyncio.wait_for(bot.run(), 2)
+            assert raised.exception is error
+            assert errors == [error]
+            received.assert_not_awaited()
+            bot.ws.transport.recv.assert_awaited_once()
 
     async def test_v12_websocket_registers_without_business_events(self) -> None:
         server = OneBotV12Server(self.v12)
@@ -1005,6 +1175,262 @@ class OneBotTest(IsolatedAsyncioTestCase):
         assert channel_notice["message_id"] == channel["message_id"]
         assert channel_notice["user_id"] == "other"
 
+    async def test_v11_reply_sends_only_content_and_stays_in_the_conversation(self) -> None:
+        group = self.v11.ids.create_id(make_group_source(area="a", channel="c")).number
+        peer = self.v11.ids.user_id("peer")
+        request = self.bot.messages._request_data = AsyncMock(side_effect=[
+            {"messageId": "original"}, {"sessionId": "s"}, {"messageId": "original"},
+            {"messageId": "answer"}, {"messageId": "answer"},
+        ])
+        sent = await self.v11.send_group_msg({"group_id": group, "message": "one"})
+        direct = await self.v11.send_private_msg({"user_id": peer, "message": "two"})
+        quote = {"type": "reply", "data": {"id": str(sent["message_id"])}}
+        text = {"type": "text", "data": {"text": "ok"}}
+        await self.v11.send_msg({"group_id": group, "message": [quote, text]})
+        body = request.await_args.kwargs["body"]["message"]
+        assert (body["text"], body["channel"], body["referenceMessageId"]) == ("ok", "c", "original")
+        cq = f"[CQ:reply,id={direct['message_id']}]ok"
+        await self.v11.send_msg({"user_id": peer, "message": cq})
+        body = request.await_args.kwargs["body"]["message"]
+        assert (body["text"], body["channel"], body["target"], body["referenceMessageId"]) == (
+            "ok", "s", "peer", "original",
+        )
+        assert request.await_count == 5
+        request.reset_mock()
+        other_group = self.v11.ids.create_id(make_group_source(area="a", channel="other")).number
+        for params in (
+            {"group_id": group, "message": [quote]},
+            {"group_id": group, "message": [quote, quote, text]},
+            {"group_id": group, "message": "[CQ:reply,id=invalid]ok"},
+            {"group_id": other_group, "message": [quote, text]},
+            {"group_id": group, "message": cq},
+            {"user_id": peer, "message": [quote, text]},
+            {"user_id": self.v11.ids.user_id("other"), "message": cq},
+        ):
+            assert (await self.v11.call_action("send_msg", params))["retcode"] == 1400
+        self.v11.store.cleanup(0)
+        assert (await self.v11.call_action("send_msg", {"user_id": peer, "message": cq}))["retcode"] == 1400
+        request.assert_not_awaited()
+
+    async def test_reply_events_keep_original_id_and_author_with_or_without_prior_event(self) -> None:
+        uid = self.bot.config.person_uid
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid=uid, name="bot"))
+        for code, area, channel in ((9, "a", "c"), (7, "", "s")):
+            original = {"messageId": "1", "area": area, "channel": channel, "person": uid, "text": "original"}
+            if code == 7:
+                original["target"] = "peer"
+            data = {"messageId": "2", "area": area, "channel": channel, "person": "peer",
+                    "text": "answer", "referenceMessageId": "1", "referenceMessage": original}
+            answer = self.bot.parser.parse({"event": code, "body": {"data": data}})
+            first11 = await self.v11.emit_event(answer)
+            first12 = await self.v12.emit_event(answer)
+            ref11 = first11["message"][0]["data"]["id"]
+            ref12 = first12["message"][0]["data"]["message_id"]
+            info = await self.v11.get_msg({"message_id": ref11})
+            assert info["sender"]["user_id"] == self.v11.self_id
+            assert info["message"] == [{"type": "text", "data": {"text": "original"}}]
+            assert self.v12.store.get(ref12).oopz_message_id == "1"
+            event = self.bot.parser.parse({"event": code, "body": {"data": original}})
+            assert str((await self.v11.emit_event(event))["message_id"]) == ref11
+            assert (await self.v12.emit_event(event))["message_id"] == ref12
+            answer.message.reference_message = None
+            for adapter, first, ref in (
+                (self.v11, first11, {"id": ref11}),
+                (self.v12, first12, {"message_id": ref12, "user_id": self.v12.self_id}),
+            ):
+                second = await adapter.emit_event(answer)
+                assert first["message"] == second["message"] == [
+                    {"type": "reply", "data": ref}, {"type": "text", "data": {"text": "answer"}},
+                ]
+            assert first12["alt_message"] == "answer"
+            for adapter in (self.v11, self.v12):
+                adapter.store.cleanup(0)
+                unlinked = await adapter.emit_event(answer)
+                assert unlinked["message"] == [{"type": "text", "data": {"text": "answer"}}]
+
+    async def test_private_reply_requires_both_participants_after_switching_accounts(self) -> None:
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer"))
+        incoming = self.bot.parser.parse({"event": 7, "body": {"data": {
+            "person": "peer", "channel": "old-session", "messageId": "original", "text": "hi",
+        }}})
+        other = OopzBot(replace(self.bot.config, person_uid="other"))
+        request = other.messages._request_data = AsyncMock()
+        for old, action, key, code in (
+            (self.v11, "send_private_msg", "id", 1400),
+            (self.v12, "send_message", "message_id", 10003),
+        ):
+            original = await old.emit_event(incoming)
+            current = type(old)(other, "other", db_path=old.store.db_path)
+            target = current.ids.user_id("peer") if old is self.v11 else "peer"
+            result = await current.call_action(action, {
+                "detail_type": "private", "user_id": target, "message": [
+                    {"type": "reply", "data": {key: original["message_id"]}},
+                    {"type": "text", "data": {"text": "answer"}},
+                ],
+            })
+            assert result["retcode"] == code and "same conversation" in result["message"]
+        request.assert_not_awaited()
+
+    async def test_v11_edit_without_author_preserves_reply_sender(self) -> None:
+        self.bot.messages._request_data = AsyncMock(return_value={"messageId": "1"})
+        sent = await self.v11.send_group_msg({"group_id": 1, "area": "a", "channel_id": "c", "message": "one"})
+        data = {"area": "a", "channel": "c", "messageId": "1", "text": "edited"}
+        edit = await self.v11.emit_event(self.bot.parser.parse({"event": 57, "body": {"data": data}}))
+        assert edit["user_id"] == 0
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer"))
+        reply = await self.v11.emit_event(self.bot.parser.parse({"event": 9, "body": {"data": {
+            "area": "a", "channel": "c", "messageId": "2", "person": "peer",
+            "text": "answer", "referenceMessageId": "1",
+        }}}))
+        ref_id = reply["message"][0]["data"]["id"]
+        assert int(ref_id) == sent["message_id"]
+        original = await self.v11.get_msg({"message_id": ref_id})
+        assert original["sender"]["user_id"] == self.v11.self_id
+        assert original["message"] == [{"type": "text", "data": {"text": "edited"}}]
+
+    async def test_v11_inline_reference_completes_author_without_replacing_an_edit(self) -> None:
+        uid = self.bot.config.person_uid
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer"))
+        for code, edit_code, area, channel, target in ((9, 57, "a", "c", ""), (7, 56, "", "s", "peer")):
+            location = {"area": area, "channel": channel}
+            edit = {**location, "messageId": "1", "text": "edited"}
+            original = {**edit, "person": uid, "target": target, "text": "original"}
+            answer = {**location, "messageId": "2", "person": "peer", "text": "answer",
+                      "referenceMessageId": "1", "referenceMessage": original}
+            edited = await self.v11.emit_event(self.bot.parser.parse({"event": edit_code, "body": {"data": edit}}))
+            assert edited["user_id"] == 0
+            reply = await self.v11.emit_event(self.bot.parser.parse({"event": code, "body": {"data": answer}}))
+            mid = reply["message"][0]["data"]["id"]
+            assert mid == str(edited["message_id"])
+            info = await self.v11.get_msg({"message_id": mid})
+            assert info["sender"]["user_id"] == self.v11.self_id
+            assert info["message"] == [{"type": "text", "data": {"text": "edited"}}]
+            assert self.v11.store.get(mid).target == target
+
+    async def test_v11_reply_uses_fresh_original_when_stored_content_is_unavailable(self) -> None:
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer"))
+        mid = self.v11.ids.message_id(area="a", channel="c", message_id="1", private=False)
+        self.v11.store.save(MessageRecord(str(mid), "1", "group", area="a", channel="c",
+                                         user_id=self.bot.config.person_uid, raw={"message": "[CQ:at,qq=all]"}))
+        data = {"area": "a", "channel": "c", "messageId": "2", "person": "peer",
+                "text": "answer", "referenceMessageId": "1"}
+        answer = self.bot.parser.parse({"event": 9, "body": {"data": data}})
+        assert (await self.v11.emit_event(answer))["message"] == [{"type": "text", "data": {"text": "answer"}}]
+        original = {"messageId": "1", "person": self.bot.config.person_uid, "text": "from platform"}
+        data.update(messageId="3", referenceMessage=original)
+        reply = await self.v11.emit_event(self.bot.parser.parse({"event": 9, "body": {"data": data}}))
+        assert reply["message"][0] == {"type": "reply", "data": {"id": str(mid)}}
+        info = await self.v11.get_msg({"message_id": mid})
+        assert info["message"] == [{"type": "text", "data": {"text": "from platform"}}]
+
+    async def test_v12_reference_without_author_waits_for_original_mapping(self) -> None:
+        original = {"messageId": "1", "area": "a", "channel": "c", "text": "original"}
+        reply = self.bot.parser.parse({"event": 9, "body": {"data": {
+            "area": "a", "channel": "c", "messageId": "2", "person": "peer", "text": "answer",
+            "referenceMessageId": "1", "referenceMessage": original,
+        }}})
+        first = await self.v12.emit_event(reply)
+        assert first["message"] == [{"type": "text", "data": {"text": "answer"}}]
+        event = self.bot.parser.parse({"event": 9, "body": {"data": {**original, "person": self.bot.config.person_uid}}})
+        received = await self.v12.emit_event(event)
+        linked = await self.v12.emit_event(reply)
+        assert linked["message"][0] == {"type": "reply", "data": {
+            "message_id": received["message_id"], "user_id": self.v12.self_id,
+        }}
+        assert self.v12.store.cleanup(0) == 2
+
+    async def test_v11_channel_reference_after_login_id_change(self) -> None:
+        uid = self.bot.config.person_uid
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid=uid, name="bot"))
+        original = {
+            "area": "a", "channel": "c", "messageId": "1", "person": uid,
+            "text": f"(met){uid}(met) (met)peer(met)", "mentionList": [{"person": uid}, {"person": "peer"}],
+        }
+        echo = await self.v11.emit_event(self.bot.parser.parse({"event": 9, "body": {"data": original}}))
+        peer = self.v11.ids.user_id("peer")
+        current = OneBotV11Adapter(self.bot, "music", db_path=self.v11.store.db_path)
+        reply = await current.emit_event(self.bot.parser.parse({"event": 9, "body": {"data": {
+            "area": "a", "channel": "c", "person": "peer", "messageId": "2", "text": "answer",
+            "referenceMessageId": "1", "referenceMessage": original,
+        }}}))
+        mid = reply["message"][0]["data"]["id"]
+        assert int(mid) == echo["message_id"]
+        info = await current.get_msg({"message_id": mid})
+        assert info["sender"] == {"user_id": current.self_id, "nickname": "bot"}
+        assert [seg["data"]["qq"] for seg in info["message"]] == [current.self_id, peer]
+        assert (await self.v11.get_msg({"message_id": mid}))["sender"] == echo["sender"]
+
+    async def test_v11_sent_message_without_echo_keeps_its_author_after_account_switch(self) -> None:
+        self.bot.messages._request_data = AsyncMock(return_value={"messageId": "1"})
+        peer = self.v11.ids.user_id("another")
+        sent = await self.v11.send_group_msg({
+            "group_id": 1, "area": "a", "channel_id": "c",
+            "message": f"[CQ:at,qq={self.v11.self_id}][CQ:at,qq={peer}][CQ:at,qq=all]",
+        })
+        next_bot = OopzBot(replace(self.bot.config, person_uid="another"))
+        current = OneBotV11Adapter(next_bot, "music", db_path=self.v11.store.db_path)
+        info = await current.get_msg(sent)
+        author = current.ids.user_id(self.bot.config.person_uid)
+        assert info["sender"]["user_id"] == author != current.self_id
+        assert [seg["data"]["qq"] for seg in info["message"]] == [author, current.self_id, "all"]
+        assert (await self.v11.get_msg(sent))["message"][0]["data"]["qq"] == self.v11.self_id
+
+    async def test_v11_saved_mention_preserves_other_senders_and_live_event(self) -> None:
+        uid = self.bot.config.person_uid
+        self.bot.person.get_person_info = AsyncMock(return_value=UserInfo(uid="peer", name="peer"))
+        event = await self.v11.emit_event(self.bot.parser.parse({"event": 9, "body": {"data": {
+            "person": "peer", "messageId": "m", "area": "a", "channel": "c",
+            "text": f"(met){uid}(met) ping", "mentionList": [{"person": uid}],
+        }}}))
+        current = OneBotV11Adapter(self.bot, "music", db_path=self.v11.store.db_path)
+        info = await current.get_msg({"message_id": event["message_id"]})
+        assert info["sender"] == event["sender"]
+        assert info["message"][0]["data"]["qq"] == current.self_id
+        assert event["message"][0]["data"]["qq"] == self.v11.self_id
+
+    async def test_v12_private_reference_after_login_id_change(self) -> None:
+        original = {"channel": "session", "messageId": "1", "person": "peer", "text": "original"}
+        frame = {"event": 7, "body": {"data": original}}
+        old = await self.v12.emit_event(self.bot.parser.parse(frame))
+        current = OneBotV12Adapter(self.bot, "music", db_path=self.v12.store.db_path)
+        reply = await current.emit_event(self.bot.parser.parse({"event": 7, "body": {"data": {
+            "person": "peer", "channel": "session", "messageId": "2", "text": "answer",
+            "referenceMessageId": "1", "referenceMessage": original,
+        }}}))
+        reference = reply["message"][0]["data"]["message_id"]
+        assert reference != old["message_id"]
+        request = self.bot.messages._request_data = AsyncMock(return_value={"messageId": "3"})
+        await current.send_message({"detail_type": "private", "user_id": "peer", "message": reply["message"]})
+        request.assert_awaited_once()
+        body = request.await_args.kwargs["body"]["message"]
+        assert (body["channel"], body["referenceMessageId"]) == ("session", "1")
+        assert (await current.emit_event(self.bot.parser.parse(frame)))["message_id"] == reference
+        assert self.v12.store.get(old["message_id"]).oopz_message_id == "1"
+
+    async def test_v12_private_quote_supplies_recipient_for_recall_without_overwriting_edit(self) -> None:
+        uid = self.bot.config.person_uid
+        edit = {"channel": "s", "messageId": "1", "person": uid, "text": "edited"}
+        event = self.bot.parser.parse({"event": 56, "body": {"data": edit}})
+        echo = await self.v12.emit_event(event)
+        mid = echo["message_id"]
+        assert self.v12.store.get(mid).target == ""
+        answer = await self.v12.emit_event(self.bot.parser.parse({"event": 7, "body": {"data": {
+            "channel": "s", "messageId": "2", "person": "peer", "text": "answer",
+            "referenceMessageId": "1", "referenceMessage": {**edit, "target": "peer", "text": "original"},
+        }}}))
+        assert answer["message"][0]["data"]["message_id"] == mid
+        record = self.v12.store.get(mid)
+        assert record.target == "peer" and record.raw == event.raw
+        request = self.bot.messages._request_data = AsyncMock(return_value={"status": True})
+        await self.v12.delete_message({"message_id": mid})
+        request.assert_awaited_once()
+        body = request.await_args.kwargs["body"]
+        assert (body["channel"], body["target"], body["messageId"]) == ("s", "peer", "1")
+        notice = await self.v12.emit_event(self.bot.parser.parse({
+            "event": 6, "body": {"channel": "s", "messageId": "1"},
+        }))
+        assert notice["extra"]["oopz_target_id"] == "peer"
+
     async def test_v12_reply_uses_original_id_and_requires_a_known_mapping(self) -> None:
         request = self.bot.messages._request_data = AsyncMock(return_value={"messageId": "m"})
         params = {"detail_type": "channel", "guild_id": "a", "channel_id": "c"}
@@ -1027,6 +1453,54 @@ class OneBotTest(IsolatedAsyncioTestCase):
         response = await self.v12.call_action("delete_message", {**params, "message_id": "oopz:missing"})
         assert response["status"] == "failed"
         assert request.await_count == 2
+
+    async def test_v12_reply_stays_in_the_original_conversation(self) -> None:
+        channel = {"detail_type": "channel", "guild_id": "a", "channel_id": "c"}
+        private = {"detail_type": "private", "user_id": "peer"}
+        request = self.bot.messages._request_data = AsyncMock(side_effect=[
+            {"messageId": "1"}, {"sessionId": "s"}, {"messageId": "1"},
+        ])
+        group_msg = await self.v12.send_message({**channel, "message": "group"})
+        direct_msg = await self.v12.send_message({**private, "message": "private"})
+
+        async def reply(destination, original):
+            return await self.v12.call_action("send_message", {**destination, "message": [
+                {"type": "reply", "data": {"message_id": original["message_id"]}},
+                {"type": "text", "data": {"text": "ok"}},
+            ]})
+
+        received = await self.v12.emit_event(self.bot.parser.parse({
+            "event": 7, "body": {"data": {"person": "peer", "channel": "s", "messageId": "2"}},
+        }))
+        request.reset_mock()
+        self.v12.store.save(MessageRecord("oopz:missing-session", "3", "private", user_id="peer"))
+        missing = await reply(private, {"message_id": "oopz:missing-session"})
+        assert missing["retcode"] == 10003 and "session" in missing["message"]
+        for destination, original in (
+            (channel, {"message_id": 12345678}),
+            (private, {"message_id": direct_msg["original_message_id"]}),
+            ({**channel, "channel_id": "elsewhere"}, group_msg),
+            ({**channel, "guild_id": "another"}, group_msg),
+            (channel, direct_msg),
+            (private, group_msg),
+            ({**private, "user_id": "another"}, direct_msg),
+            ({**private, "user_id": "another"}, received),
+        ):
+            assert (await reply(destination, original))["retcode"] == 10003
+        request.assert_not_awaited()
+        request.side_effect = [{"messageId": "3"}, {"messageId": "4"}]
+        for original, expected in ((direct_msg, "1"), (received, "2")):
+            assert (await reply(private, original))["status"] == "ok"
+            body = request.await_args.kwargs["body"]["message"]
+            assert (body["channel"], body["target"], body["referenceMessageId"]) == ("s", "peer", expected)
+
+        # 本人回显缺少收件人，只能通过会话 ID 确认对方。
+        echo = await self.v12.emit_event(self.bot.parser.parse({
+            "event": 7, "body": {"data": {"person": self.bot.config.person_uid, "channel": "s", "messageId": "5"}},
+        }))
+        request.side_effect = [{"sessionId": "other"}, {"sessionId": "s"}, {"messageId": "6"}]
+        assert (await reply({**private, "user_id": "another"}, echo))["retcode"] == 10003
+        assert (await reply(private, echo))["status"] == "ok"
 
     async def test_v12_alt_message_includes_mentions_and_images(self) -> None:
         event = await self.v12.emit_event(self.bot.parser.parse({
@@ -1136,6 +1610,129 @@ class OneBotTest(IsolatedAsyncioTestCase):
             with self.assertRaises(OopzApiError):
                 await send({**params, "message": "test"})
             request.assert_awaited_once()
+
+    async def test_v12_upload_file_reuses_image_in_send_message(self) -> None:
+        path = self.root / "cover.png"
+        PillowImage.new("RGB", (32, 16)).save(path)
+        content = path.read_bytes()
+        media = self.bot.media
+        media._download_image = AsyncMock(return_value=content)
+        media.transport.request_raw = AsyncMock(return_value=SimpleNamespace(status_code=200))
+        send = self.bot.messages._request_data = AsyncMock(return_value={"messageId": "m"})
+        url = "https://example.test/cover.png"
+        for source, value in (("path", str(path)), ("data", base64.b64encode(content).decode()), ("url", url)):
+            key = f"/im/{source}.png"
+            media._request_data = AsyncMock(return_value={
+                "file": key, "url": url, "signedUrl": "https://example.test/upload",
+            })
+            result = await self.v12.call_action("upload_file", {"type": source, source: value, "name": path.name})
+            assert result["data"] == {"file_id": key}
+            await self.v12.send_message({
+                "detail_type": "channel", "guild_id": "a", "channel_id": "c",
+                "message": [{"type": "image", "data": result["data"]}],
+            })
+            assert send.await_args.kwargs["body"]["message"]["text"] == f"![IMAGEw32h16]({key})"
+            media._request_data.assert_awaited_once()
+        media._download_image.assert_awaited_once_with(url)
+        assert [call.kwargs["data"] for call in media.transport.request_raw.await_args_list] == [content] * 3
+
+    async def test_large_image_upload_over_http_and_both_websocket_directions(self) -> None:
+        path = self.root / "large.png"
+        PillowImage.new("RGB", (1200, 900)).save(path, compress_level=0)
+        payload = json.dumps({"action": "upload_file", "params": {
+            "name": path.name, "type": "data", "data": base64.b64encode(path.read_bytes()).decode(),
+        }})
+        assert len(payload) > 4 * 1024 * 1024
+        media = self.bot.media
+        media._request_data = AsyncMock(return_value={
+            "file": "/im/large.png", "url": "https://example.test/large.png", "signedUrl": "https://example.test/upload",
+        })
+        media.transport.request_raw = AsyncMock(return_value=SimpleNamespace(status_code=200))
+        reverse_result = asyncio.get_running_loop().create_future()
+
+        async def reverse(request):
+            ws = web.WebSocketResponse(protocols=("12.oopz_sdk",))
+            await ws.prepare(request)
+            await ws.send_str(payload)
+            reverse_result.set_result(await ws.receive_json())
+            await ws.receive()
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/", reverse)
+        expected = {"file_id": "/im/large.png"}
+        async with TestServer(app) as peer, ClientSession(raise_for_status=True) as client:
+            server = OneBotV12Server(self.v12, OneBotV12ServerConfig(
+                port=0, send_connect_event=False, ws_reverse_urls=[str(peer.make_url("/"))],
+            ))
+            await server.start()
+            try:
+                base = f"http://127.0.0.1:{server.runner.addresses[0][1]}/onebot/v12"
+                assert (await asyncio.wait_for(reverse_result, 5))["data"] == expected
+                async with client.post(base, data=payload, headers={"Content-Type": "application/json"}) as response:
+                    assert (await response.json())["data"] == expected
+                async with client.ws_connect(base) as ws:
+                    await ws.send_str(payload)
+                    assert (await ws.receive_json(timeout=5))["data"] == expected
+                    await ws.send_json({"action": "get_status", "params": {}})
+                    assert (await ws.receive_json(timeout=2))["status"] == "ok"
+            finally:
+                await server.stop()
+        assert media.transport.request_raw.await_count == 3
+
+    async def test_gif_upload_uses_image_content_instead_of_dimensions_or_plugin_filename(self) -> None:
+        path = self.root / "clip.gif"
+        PillowImage.new("RGB", (12, 8), "red").save(
+            path, save_all=True, append_images=[PillowImage.new("RGB", (12, 8), "blue")], duration=100,
+        )
+        media = self.bot.media
+        content = path.read_bytes()
+        encoded = base64.b64encode(content).decode()
+        media._download_image = AsyncMock(return_value=content)
+        media._request_data = AsyncMock(return_value={
+            "file": "/im/clip.gif", "url": "https://example.test/clip.gif", "signedUrl": "https://example.test/upload",
+        })
+        media.transport.request_raw = AsyncMock(return_value=SimpleNamespace(status_code=200))
+        request = self.bot.messages._request_data = AsyncMock(return_value={"messageId": "m"})
+        url = "https://example.test/clip"
+        for source, value in (("url", url), ("data", encoded), ("path", str(path))):
+            uploaded = await self.v12.upload_file({"type": source, "name": "image.png", source: value})
+            await self.v12.send_message({
+                "detail_type": "channel", "guild_id": "a", "channel_id": "c",
+                "message": [{"type": "image", "data": uploaded}],
+            })
+        for file in (url, "base64://" + encoded):
+            await self.v11.send_group_msg({
+                "group_id": 1, "area": "a", "channel_id": "c",
+                "message": [{"type": "image", "data": {"file": file, "width": 12, "height": 8}}],
+            })
+        assert request.await_count == media._request_data.await_count == 5
+        assert media._download_image.await_count == 2
+        for ticket, send in zip(media._request_data.await_args_list, request.await_args_list):
+            assert ticket.kwargs["body"]["ext"] == ".gif"
+            attachment, = send.kwargs["body"]["message"]["attachments"]
+            assert attachment["animated"] is True
+            assert attachment["displayName"] == "image.gif"
+            assert (attachment["width"], attachment["height"]) == (12, 8)
+
+        resolved = await media.resolve_image(Image(file_key="/im/unseen.gif", url=url))
+        assert resolved.animated and resolved.file_size == len(content)
+        assert (await media.upload_bytes(content, "IMAGE", ".gif")).animated
+
+    async def test_v12_invalid_upload_does_not_request_ticket(self) -> None:
+        self.bot.media._request_data = AsyncMock()
+        self.bot.media._download_image = AsyncMock()
+        for params in (
+            {"type": "data", "data": "not base64"},
+            {"type": "data", "data": base64.b64encode(b"not an image").decode()},
+            {"type": "url", "url": "relative.png"}, {"type": "url", "url": "https://"},
+            {"type": "url", "url": "file:///cover.png"},
+            {"type": "path", "path": []}, {"type": "url"}, {"type": "unknown"},
+        ):
+            result = await self.v12.call_action("upload_file", {"name": "cover.png", **params})
+            assert result["retcode"] == 10003
+        self.bot.media._request_data.assert_not_awaited()
+        self.bot.media._download_image.assert_not_awaited()
 
     async def test_upload_then_reuse_key_without_download(self) -> None:
         path = self.root / "cover.png"
@@ -1550,21 +2147,28 @@ class OneBotTest(IsolatedAsyncioTestCase):
     def test_v11_quick_actions_use_message_context_in_order(self) -> None:
         event = {"message_type": "group", "group_id": 5, "user_id": 7, "message_id": 9}
         text = json.dumps({"reply": "ok", "delete": True, "ban": True, "ban_duration": 60, "kick": True})
+        ok = {"type": "text", "data": {"text": "ok"}}
+        at = {"type": "at", "data": {"qq": 7}}
         assert list(OneBotV11Server._quick_actions(event, text)) == [
-            ("send_group_msg", {"group_id": 5, "message": "[CQ:at,qq=7]ok", "auto_escape": False}),
+            ("send_group_msg", {"group_id": 5, "message": [at, ok]}),
             ("delete_msg", {"message_id": 9}),
             ("set_group_ban", {"group_id": 5, "user_id": 7, "duration": 60}),
             ("set_group_kick", {"group_id": 5, "user_id": 7, "reject_add_request": False}),
         ]
         event = {"message_type": "private", "user_id": 7, "message_id": 9}
         assert list(OneBotV11Server._quick_actions(event, text)) == [
-            ("send_private_msg", {"user_id": 7, "message": "ok", "auto_escape": False}),
+            ("send_private_msg", {"user_id": 7, "message": [ok]}),
             ("delete_msg", {"message_id": 9}),
         ]
         for kind in ("private", "group"):
             event.update(message_type=kind, group_id=5)
             empty_text = {"type": "text", "data": {"text": ""}}
-            for empty in (None, "", [], empty_text, [empty_text]):
+            styled = {"type": "text", "data": {"text": "", "style": "plain"}}
+            quote = {"type": "reply", "data": {"id": "9"}}
+            for empty in (
+                None, "", [], empty_text, [empty_text], {**empty_text, "id": "1"}, [styled, empty_text],
+                "[CQ:reply,id=9]", quote, [quote, styled],
+            ):
                 op = json.dumps({"reply": empty, "delete": True})
                 assert list(OneBotV11Server._quick_actions(event, op)) == [("delete_msg", {"message_id": 9})]
 
@@ -1602,6 +2206,8 @@ class OneBotTest(IsolatedAsyncioTestCase):
         for bad in ("invalid", "", 2, None, []):
             result = await self.v11.call_action(action, {**params, "approve": bad})
             assert result["retcode"] == 1400
+        result = await self.v11.call_action(action, {"flag": event["flag"], "remark": ["peer"]})
+        assert result["retcode"] == 1400
         respond.assert_not_awaited()
         await self.v11.call_action(action, params)
         respond.assert_awaited_once_with("peer", 1, False)
@@ -1781,6 +2387,124 @@ class OneBotTest(IsolatedAsyncioTestCase):
         finally:
             await bot.stop()
 
+    async def test_v12_offline_auth_error_preserves_status_and_close_callbacks(self) -> None:
+        for order in ("before", "after"):
+            for source in ("gateway", "disconnect", "stop"):
+                with self.subTest(order=order, source=source):
+                    await self._offline_auth_error(order, source)
+
+    async def _offline_auth_error(self, order: str, source: str) -> None:
+        bot = OopzBot(replace(self.bot.config))
+        bot.config.warmup_self_identity = False
+        adapter = OneBotV12Adapter(bot, "me", db_path=self.root / "offline.db")
+        server = OneBotV12Server(adapter, OneBotV12ServerConfig(port=0))
+        bot.add_adapter(adapter, server=server)
+        bot.ws.transport = AsyncMock(closed=False)
+        waiting, release = asyncio.Event(), asyncio.Event()
+        error = OopzAuthError("offline receiver", status_code=401)
+        lost = ConnectionError("disconnected")
+        errors, closes = [], []
+        bot.on_error(lambda ctx, exc: errors.append(exc))
+        bot.on_close(lambda ctx, event: closes.append(event["reconnecting"]))
+
+        async def receive():
+            if not bot.is_ready():
+                return json.dumps({"event": 1})
+            waiting.set()
+            await release.wait()
+            if source == "disconnect":
+                raise lost
+            return "{}"
+
+        async def sink(event):
+            if event["detail_type"] == "status_update" and not event["status"]["good"]:
+                raise error
+
+        async def disconnect():
+            if source == "disconnect":
+                release.set()
+            elif source == "gateway":
+                await bot.ws.stop()
+            else:
+                await bot.stop()
+
+        bot.ws.transport.recv.side_effect = receive
+        bot.ws.transport.close.side_effect = release.set
+        if order == "before":
+            adapter.add_event_sink(sink)
+        running = asyncio.create_task(bot.run())
+        try:
+            await asyncio.wait_for(waiting.wait(), 2)
+            if order == "after":
+                adapter.add_event_sink(sink)
+            url = f"http://127.0.0.1:{server.runner.addresses[0][1]}/onebot/v12"
+            async with ClientSession() as client, client.ws_connect(url) as ws:
+                assert (await ws.receive_json(timeout=2))["detail_type"] == "connect"
+                assert (await ws.receive_json(timeout=2))["status"]["good"]
+                stopping = asyncio.create_task(disconnect())
+                offline = await ws.receive_json(timeout=2)
+                assert offline["detail_type"] == "status_update" and not offline["status"]["good"]
+                assert (await ws.receive(timeout=2)).type == WSMsgType.CLOSE
+            stopped, result = await asyncio.wait_for(
+                asyncio.gather(stopping, running, return_exceptions=True), 3,
+            )
+            assert stopped is (error if source == "stop" else None)
+            assert result is error
+            assert errors == ([lost, error] if source == "disconnect" else [error])
+            assert closes == [False]
+            bot.ws.transport.connect.assert_awaited_once()
+            assert not bot.is_stopping() and server.runner is None
+        finally:
+            await bot.stop()
+            await asyncio.gather(running, return_exceptions=True)
+
+    async def test_v12_offline_auth_error_rejects_webhook_action_and_reports_once(self) -> None:
+        error = OopzAuthError("offline receiver", status_code=401)
+        errors, states = [], []
+
+        def sink(event):
+            if event["detail_type"] == "status_update" and not event["status"]["good"]:
+                raise error
+
+        async def webhook(request):
+            event = await request.json()
+            if event["detail_type"] == "status_update" and not event["status"]["good"]:
+                states.append(self.bot.is_stopping())
+                return web.json_response([{"action": "get_self_info", "params": {}}])
+            return web.Response(status=204)
+
+        self.v12.add_event_sink(sink)
+        self.bot.on_error(lambda ctx, exc: errors.append(exc))
+        async with self._v12_webhook(webhook) as bot:
+            bot.person.get_self_detail = AsyncMock()
+            bot.ws.transport.recv.side_effect = [json.dumps({"event": 1})]
+            bot.on_ready(lambda ctx: bot.ws.stop())
+            with self.assertRaises(OopzAuthError) as raised:
+                await asyncio.wait_for(bot.run(), 3)
+            assert raised.exception is error
+            assert errors == [error] and states == [True]
+            bot.person.get_self_detail.assert_not_awaited()
+
+    async def test_offline_auth_error_inside_message_stop_is_reported_once(self) -> None:
+        error = OopzAuthError("offline receiver")
+        errors = []
+        self.bot.config.warmup_self_identity = False
+        self.bot.ws.transport = AsyncMock(closed=False)
+        self.bot.ws.transport.recv.side_effect = [json.dumps({
+            "event": 9, "body": {"data": {"area": "a", "channel": "c", "messageId": "m", "person": "peer"}},
+        })]
+
+        def sink(event):
+            if event["detail_type"] == "status_update" and not event["status"]["good"]:
+                raise error
+
+        self.v12.add_event_sink(sink)
+        self.bot.on_message(lambda message, ctx: self.bot.stop())
+        self.bot.on_error(lambda ctx, exc: errors.append(exc))
+        with self.assertRaises(OopzAuthError) as raised:
+            await asyncio.wait_for(self.bot.run(), 2)
+        assert raised.exception is error
+        assert errors == [error]
 
     async def test_gateway_only_stop_allows_slow_offline_webhook_action(self) -> None:
         async def webhook(request):

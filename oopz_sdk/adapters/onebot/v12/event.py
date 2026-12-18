@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from oopz_sdk.config.constants import EVENT_PRIVATE_MESSAGE_DELETE
 from oopz_sdk.models.event import Event, MessageDeleteEvent, MessageEvent, ChannelCreateEvent, ChannelDeleteEvent
+from oopz_sdk.models.message import Message
 
 from ..utils import private_recipient
 from .message import alt_message, to_onebot_message
@@ -55,10 +56,14 @@ def _message_event(
     detail_type = "private" if private else "channel"
     area = "" if private else msg.area
     author = author or store.get_author(msg.message_id, detail_type, area, msg.channel)
-    ob_message_id = make_ob_message_id(
-        oopz_message_id=msg.message_id, detail_type=detail_type, area=area, channel=msg.channel,
-        target=self_info["user_id"] if private else "", user_id=author,
-    )
+
+    def message_id(original: str, uid: str) -> str:
+        return make_ob_message_id(
+            oopz_message_id=original, detail_type=detail_type, area=area, channel=msg.channel,
+            target=self_info["user_id"] if private else "", user_id=uid,
+        )
+
+    ob_message_id = message_id(msg.message_id, author)
     self_alias = {person_uid: self_info["user_id"]}
     payload: JsonDict = {
         "id": _event_id(event),
@@ -96,6 +101,29 @@ def _message_event(
         area=area, channel=msg.channel, target=target, user_id=author, created_at=timestamp, raw=event.raw,
     ))
     segments = to_onebot_message(event.message, self_alias=self_alias)
+    if ref_id := msg.reference_message_id:
+        ref = Message.from_api(msg.reference_message) if msg.reference_message else None
+        ref_author = (ref and ref.sender_id) or store.get_author(ref_id, detail_type, area, msg.channel)
+        # 作者参与生成消息 ID，只在能确定作者时建立引用。
+        if ref_author:
+            reference = message_id(ref_id, ref_author)
+            original = store.get(reference)
+            if ref is not None:
+                if original is None:
+                    original = store.save(MessageRecord(
+                        ob_message_id=reference, oopz_message_id=ref_id, detail_type=detail_type,
+                        area=area, channel=msg.channel, user_id=ref_author,
+                        target=ref.target or (person_uid if private and ref_author != person_uid else ""),
+                        created_at=parse_oopz_timestamp(ref.timestamp), raw=msg.reference_message,
+                    ))
+                elif private and not original.target and ref.target:
+                    # 本人回显可能没有收件人。只补齐收件人，保留已收到的编辑。
+                    original.target = ref.target
+                    store.save(original)
+            if original:
+                segments.insert(0, {"type": "reply", "data": {
+                    "message_id": reference, "user_id": self_alias.get(ref_author, ref_author),
+                }})
     payload.update(type="message", detail_type=detail_type, message=segments, alt_message=alt_message(segments))
     return payload
 
