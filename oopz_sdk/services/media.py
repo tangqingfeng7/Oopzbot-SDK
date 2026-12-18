@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import struct
 from copy import copy
 from io import BytesIO
 from typing import BinaryIO
 
 import aiohttp
-from PIL import Image as PillowImage
+from PIL import Image as PillowImage, UnidentifiedImageError
 
 from oopz_sdk import models
 from oopz_sdk.exceptions import OopzApiError, OopzConnectionError
@@ -22,9 +23,12 @@ from . import BaseService
 
 def _image_info(payload: bytes) -> tuple[tuple[int, int], str, bool]:
     """从同一份图片头读取尺寸、格式和动图标记。"""
-    with PillowImage.open(BytesIO(payload)) as source:
-        ext = ".jpg" if source.format == "JPEG" else f".{source.format.lower()}"
-        return source.size, ext, getattr(source, "is_animated", False)
+    try:
+        with PillowImage.open(BytesIO(payload)) as source:
+            ext = ".jpg" if source.format == "JPEG" else f".{source.format.lower()}"
+            return source.size, ext, getattr(source, "is_animated", False)
+    except (OSError, EOFError, ValueError, IndexError, struct.error, PillowImage.DecompressionBombError) as exc:
+        raise UnidentifiedImageError("cannot decode image header") from exc
 
 
 class Media(BaseService):

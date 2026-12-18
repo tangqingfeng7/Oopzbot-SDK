@@ -5,6 +5,7 @@ import socket
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
@@ -97,6 +98,9 @@ class OneBotTest(IsolatedAsyncioTestCase):
             assert local.file == "D:/cover.png" and not local.file_key and not local.url
             both = {"file": "/im/11.png", "file_id": "/im/12.png", "url": "https://example.test/image"}
             assert picture(both).file_key == both[key]
+            assert picture({key: "   ", "url": " " + both["url"] + " "}) == Image(url=both["url"])
+            with self.assertRaises(ValueError):
+                picture({key: " ", "url": " "})
 
     def test_onebot_timestamps_share_units(self) -> None:
         for value in ("1700000000", "1700000000123", "1700000000123000"):
@@ -649,6 +653,7 @@ class OneBotTest(IsolatedAsyncioTestCase):
             for name, value in (
                 ("width", 1.75), ("height", True), ("file_size", -1), ("animated", "bogus"),
                 ("url", "relative.png"), ("preview_file_key", ["bad"]), ("hash", {"bad": 1}),
+                ("url", "https://example.test:bad/a.png"), ("url", "https://example.test:99999/a.png"),
             ):
                 segment = {"type": "image", "data": {field: key, name: value}}
                 response = await adapter.call_action(action, {**params, "message": [segment]})
@@ -660,19 +665,39 @@ class OneBotTest(IsolatedAsyncioTestCase):
         image, = from_v11_message("[CQ:image,file=/im/a.gif,width=32,height=16,file_size=123,animated=true]")
         assert (image.width, image.height, image.file_size, image.animated) == (32, 16, 123, True)
 
-    async def test_non_image_bytes_return_segment_error_before_upload(self) -> None:
+    async def test_invalid_images_fail_before_upload_or_send(self) -> None:
         media = self.bot.media
         media._request_data = AsyncMock()
         self.bot.messages._request_data = AsyncMock()
-        data = "base64://" + base64.b64encode(b"not an image").decode()
-        for adapter, action, params, field, code in (
-            (self.v11, "send_group_msg", {"group_id": 1, "area": "a", "channel_id": "c"}, "file", 1400),
-            (self.v12, "send_message", {"detail_type": "channel", "guild_id": "a", "channel_id": "c"}, "file_id", 10006),
-        ):
-            result = await adapter.call_action(action, {
-                **params, "message": [{"type": "image", "data": {field: data}}],
-            })
-            assert result["retcode"] == code
+        png = BytesIO()
+        PillowImage.new("RGB", (64, 64)).save(png, format="PNG")
+        buf = BytesIO()
+        PillowImage.new("RGB", (8, 8), "red").save(
+            buf, format="GIF", save_all=True, duration=100,
+            append_images=[PillowImage.new("RGB", (8, 8), "blue")],
+        )
+        gif = buf.getvalue()
+        second = gif.rindex(b"\x21\xf9\x04")
+        # 分别截断第二帧的控制扩展和图像描述符。
+        samples = (b"not an image", b"P6", png.getvalue()[:24], gif[:second + 1], gif[:gif.index(b",", second) + 2])
+
+        async def check_codes(payload):
+            data = base64.b64encode(payload).decode()
+            result = await self.v12.call_action("upload_file", {"type": "data", "name": "image.png", "data": data})
+            assert result["retcode"] == 10003
+            for adapter, action, params, field, code in (
+                (self.v11, "send_group_msg", {"group_id": 1, "area": "a", "channel_id": "c"}, "file", 1400),
+                (self.v12, "send_message", {"detail_type": "channel", "guild_id": "a", "channel_id": "c"}, "file_id", 10006),
+            ):
+                result = await adapter.call_action(action, {
+                    **params, "message": [{"type": "image", "data": {field: "base64://" + data}}],
+                })
+                assert result["retcode"] == code
+
+        for payload in samples:
+            await check_codes(payload)
+        with patch.object(PillowImage, "MAX_IMAGE_PIXELS", 16):
+            await check_codes(gif)
         media._request_data.assert_not_awaited()
         self.bot.messages._request_data.assert_not_awaited()
 
@@ -1724,7 +1749,6 @@ class OneBotTest(IsolatedAsyncioTestCase):
         self.bot.media._download_image = AsyncMock()
         for params in (
             {"type": "data", "data": "not base64"},
-            {"type": "data", "data": base64.b64encode(b"not an image").decode()},
             {"type": "url", "url": "relative.png"}, {"type": "url", "url": "https://"},
             {"type": "url", "url": "file:///cover.png"},
             {"type": "path", "path": []}, {"type": "url"}, {"type": "unknown"},

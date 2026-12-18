@@ -157,7 +157,7 @@ def image_to_data(image: Image, file_field: str) -> dict[str, Any]:
 
 def require_image_url(url: str) -> str:
     parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.port == 0:
         raise ValueError("image requires an HTTP or HTTPS URL")
     return url
 
@@ -169,6 +169,8 @@ def image_from_data(data: Mapping[str, Any], file_field: str) -> Image:
     url = data.get("url", "")
     if not isinstance(file, str) or not isinstance(url, str):
         raise InvalidSegment(f"{file_field} and url must be strings")
+    file = file.strip()
+    url = url.strip()
     if not file and not url:
         raise InvalidSegment(f"image requires {file_field} or url")
     source = None
