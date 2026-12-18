@@ -118,9 +118,10 @@ class MessageQueriesTest(IsolatedAsyncioTestCase):
         self.request.return_value = {"unreadCount": 0}
         assert await self.messages.get_system_message_unread_count() == 0
         assert self.request.await_args.args == ("GET", "/im/systemMessage/v1/unreadCount")
-        self.request.return_value = {"unreadCount": "bad"}
-        with self.assertRaises(OopzApiError):
-            await self.messages.get_system_message_unread_count()
+        for value in ("bad", None, False, -1, 1.5):
+            self.request.return_value = {"unreadCount": value}
+            with self.assertRaises(OopzApiError):
+                await self.messages.get_system_message_unread_count()
 
     async def test_unread_requires_area_ids_and_accepts_numeric_response_fields(self) -> None:
         for invalid in ("area", "", [123]):

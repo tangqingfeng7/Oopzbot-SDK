@@ -19,14 +19,11 @@ async def main(group_id: int, source: str) -> int:
 
         file = source if source.startswith(("http://", "https://")) else Path(source).resolve().as_uri()
         name = unquote(urlsplit(file).path.rsplit("/", 1)[-1])
-        image = {"file": file, "display_name": name}
-        if name.lower().endswith(".gif"):
-            image["animated"] = True
         payload = {
             "group_id": group_id,
             "message": [
                 {"type": "text", "data": {"text": "SDK 测试"}},
-                {"type": "image", "data": image},
+                {"type": "image", "data": {"file": file, "display_name": name}},
             ],
         }
         async with session.post(f"{base}/send_group_msg", json=payload) as response:

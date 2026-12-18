@@ -137,6 +137,89 @@ class OneBotTest(IsolatedAsyncioTestCase):
         assert "![IMAGEw24h12](/im/a.png)" in text
         assert attachments[0]["url"] == attachment.url
 
+
+    async def test_repeated_image_is_available_for_five_minutes_after_last_receipt(self) -> None:
+        image = ImageAttachment.from_manually(
+            file_key="/im/a.png", url="https://example.test/a.png", width=24, height=12,
+        )
+        for now in (1000, 1260):
+            with patch("oopz_sdk.state.store.time.time", return_value=now):
+                self.bot.media.remember_images(Message(attachments=[image]))
+        with patch("oopz_sdk.state.store.time.time", return_value=1320):
+            result = await self.bot.media.prepare_image(Image(file_key=image.file_key))
+            assert result.to_attachment() == image
+        with patch("oopz_sdk.state.store.time.time", return_value=1561):
+            with self.assertRaisesRegex(ValueError, "Unknown image"):
+                await self.bot.media.prepare_image(Image(file_key=image.file_key))
+
+    async def test_key_only_send_fills_dimensions_without_extending_image_expiry(self) -> None:
+        path = self.root / "cover.png"
+        PillowImage.new("RGB", (32, 16)).save(path)
+        media = self.bot.media
+        media._download_image = AsyncMock(return_value=path.read_bytes())
+        self.bot.messages._request_data = AsyncMock(return_value={"messageId": "m"})
+        key = "/im/cover.png"
+        received = ImageAttachment.from_manually(file_key=key, url="https://example.test/cover.png")
+        with patch("oopz_sdk.state.store.time.time", return_value=1000):
+            media.remember_images(Message(attachments=[received]))
+        with patch("oopz_sdk.state.store.time.time", return_value=1260):
+            await self.bot.messages.send_message(Image(file_key=key), area="a", channel="c")
+            image = await media.prepare_image(Image(file_key=key))
+            assert (image.width, image.height) == (32, 16)
+            media._download_image.assert_awaited_once_with(received.url)
+        with patch("oopz_sdk.state.store.time.time", return_value=1301):
+            with self.assertRaisesRegex(ValueError, "Unknown image"):
+                await media.prepare_image(Image(file_key=key))
+
+    async def test_dimension_lookup_keeps_newer_signed_url(self) -> None:
+        path = self.root / "cover.png"
+        PillowImage.new("RGB", (32, 16)).save(path)
+        key = "/im/cover.png"
+        media = self.bot.media
+        first = "https://example.test/first.png"
+        newer = ImageAttachment.from_manually(
+            file_key=key, url="https://example.test/new.png", display_name="new.png", preview_file_key="/im/preview",
+        )
+
+        async def download(url):
+            assert url == first
+            media.remember_images(Message(attachments=[newer]))
+            return path.read_bytes()
+
+        for cached, supplied in (("", first), (first, ""), ("https://example.test/old.png", first)):
+            with self.subTest(cached=cached, supplied=supplied):
+                media.images.clear()
+                if cached:
+                    media.remember_images(Message(attachments=[
+                        ImageAttachment.from_manually(file_key=key, url=cached),
+                    ]))
+                media._download_image = AsyncMock(side_effect=download)
+                current = await media.prepare_image(Image(file_key=key, url=supplied))
+                assert current.url == newer.url and current.display_name == newer.display_name
+                assert current.preview_file_key == newer.preview_file_key
+                assert (current.width, current.height) == (32, 16)
+                assert await media.prepare_image(Image(file_key=key)) == current
+                media._download_image.assert_awaited_once_with(first)
+
+    async def test_dimension_lookup_preserves_newer_complete_attachment(self) -> None:
+        path = self.root / "cover.png"
+        PillowImage.new("RGB", (32, 16)).save(path)
+        media = self.bot.media
+        key = "/im/cover.png"
+        newer = ImageAttachment.from_manually(
+            file_key=key, url="https://example.test/new.png", width=16, height=8, display_name="new.png",
+        )
+
+        async def download(url):
+            media.remember_images(Message(attachments=[newer]))
+            return path.read_bytes()
+
+        media._download_image = download
+        image = await media.prepare_image(Image(file_key=key, url="https://example.test/first.png"))
+        assert image.url == newer.url
+        assert (image.width, image.height) == (16, 8)
+        assert await media.prepare_image(Image(file_key=key)) == image
+
     async def test_forwarded_gif_preserves_metadata_and_cached_copy(self) -> None:
         gif = ImageAttachment.from_manually(
             file_key="/im/a.gif", url="https://example.test/a.gif", width=12, height=8,

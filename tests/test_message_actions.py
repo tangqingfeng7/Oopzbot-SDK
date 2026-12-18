@@ -136,12 +136,17 @@ class MessageActionsTest(IsolatedAsyncioTestCase):
         assert message["isMentionAll"] is True
 
     async def test_explicit_mention_is_kept_and_not_duplicated(self) -> None:
-        given = [MentionInfo.from_api({"person": "u1", "isBot": True, "botType": "X"})]
-        await self.bot.messages.send_message(Mention("u1"), area="a", channel="c", mention_list=given)
-        assert self.last_body()["message"]["mentionList"] == [
-            {"person": "u1", "isBot": True, "botType": "X", "offset": -1}
-        ]
-        assert len(given) == 1
+        first = MentionInfo(person="u1", is_bot=True, bot_type="X", offset=3)
+        given = [first, MentionInfo(person="u1")]
+        for send, destination in (
+            (self.bot.messages.send_message, {"area": "a", "channel": "c"}),
+            (self.bot.messages.send_private_message, {"target": "u1", "channel": "s"}),
+        ):
+            await send(Mention("u1"), Mention("u2"), Mention("u1"), mention_list=given, **destination)
+            message = self.last_body()["message"]
+            assert message["mentionList"] == [first.to_payload(), MentionInfo(person="u2").to_payload()]
+            assert message["text"].count("(met)u1(met)") == 2
+        assert len(given) == 2
 
     async def test_channel_reaction_types_and_anchor(self) -> None:
         self.bot.messages.transport.request.return_value = _response(True)

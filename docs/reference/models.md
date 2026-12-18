@@ -1,6 +1,6 @@
 # 数据模型
 
-SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通常从 `oopz_sdk.models` 导出；少数嵌套模型只在具体子模块中导出，下表会标出可直接导入的路径。
+SDK 使用 Pydantic 2.4 及以上的 2.x 版本解析响应和事件。接口返回数字形式的消息 ID、会话 ID 或时间戳时，对应的字符串字段会保留其数值。常用模型可从 `oopz_sdk.models` 导入，嵌套模型的导入路径见下表。
 
 > 除 Segment 分段类型外，响应、事件和附件等 Pydantic 模型都继承自内部 `BaseModel`（`extra="ignore"` + `populate_by_name=True`），调用 `model.model_dump(by_alias=True)` 可以拿到接近 API 的 camelCase 数据。
 

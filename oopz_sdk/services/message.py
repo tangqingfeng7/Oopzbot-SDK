@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from typing import Any, Literal, Optional, cast
 
 from pydantic import ValidationError
@@ -10,7 +9,6 @@ from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.models.segment import Image, Mention, MentionAll, Segment
 from oopz_sdk.models.message import MentionInfo
 from oopz_sdk.services import BaseService, _require_int, _require_non_empty_str
-from oopz_sdk.utils.image import get_image_info_from_bytes, guess_image_ext_from_bytes, read_image_bytes
 from oopz_sdk.models import build_segments, normalize_message_parts
 from oopz_sdk.utils.reaction_emoji import normalize_reaction_emoji
 
@@ -29,19 +27,17 @@ def _collect_mentions(
         is_mention_all: bool,
 ) -> tuple[list[MentionInfo], bool]:
     """把 Mention / MentionAll 片段补进 mentionList 和 isMentionAll。"""
-    mentions = list(mention_list or [])
-    known = set()
-    for item in mentions:
+    mentions: dict[str, MentionInfo] = {}
+    for item in mention_list or ():
         if not isinstance(item, MentionInfo):
             raise TypeError(f"mention_list must contain MentionInfo models, got {type(item).__name__}")
-        known.add(item.person)
+        mentions.setdefault(item.person, item)
     for part in parts:
         if isinstance(part, MentionAll):
             is_mention_all = True
-        elif isinstance(part, Mention) and part.person not in known:
-            known.add(part.person)
-            mentions.append(MentionInfo(person=part.person))
-    return mentions, is_mention_all
+        elif isinstance(part, Mention) and part.person not in mentions:
+            mentions[part.person] = MentionInfo(person=part.person)
+    return list(mentions.values()), is_mention_all
 
 
 class Message(BaseService):
@@ -56,7 +52,10 @@ class Message(BaseService):
         if any(not isinstance(part, str) for part in parts):
             if attachments:
                 raise ValueError("Manual attachments cannot be used together with Segment-style message parts")
-            segments = await self._resolve_segments(normalize_message_parts(parts))
+            segments = [
+                await self._bot.media.prepare_image(seg) if isinstance(seg, Image) else seg
+                for seg in normalize_message_parts(parts)
+            ]
             return build_segments(segments)
 
         manual_attachments = []
@@ -231,17 +230,6 @@ class Message(BaseService):
 
         return models.MessageSendResult.from_api(resp)
 
-    async def _resolve_segments(self, segments: list[Segment]) -> list[Segment]:
-        resolved: list[Segment] = []
-
-        for seg in segments:
-            if isinstance(seg, Image):
-                seg = await self._bot.media.resolve_image(seg)
-                if seg.has_file:
-                    seg = await self._upload_image_segment(seg)
-            resolved.append(seg)
-        return resolved
-
     async def recall_message(
             self,
             message_id: str,
@@ -298,7 +286,7 @@ class Message(BaseService):
     async def list_sessions(self, last_time: str = "0") -> list[models.PrivateSession]:
         """列出最近的私信会话、未读数和会话预览。"""
         data = await self._request_data(
-            "POST", "/im/session/v1/sessions", body={"lastTime": str(last_time or "0")},
+            "POST", "/im/session/v1/sessions", body={"lastTime": _require_non_empty_str(last_time, "last_time")},
         )
         if not isinstance(data, dict) or "sessions" not in data:
             raise OopzApiError("expected a sessions response", payload=data)
@@ -404,39 +392,10 @@ class Message(BaseService):
         data = await self._request_data("GET", "/im/systemMessage/v1/unreadCount")
         if not isinstance(data, dict) or "unreadCount" not in data:
             raise OopzApiError("expected unreadCount in system message response", payload=data)
-        try:
-            return int(data["unreadCount"] or 0)
-        except (TypeError, ValueError) as exc:
-            raise OopzApiError("invalid unreadCount in system message response", payload=data) from exc
-
-    async def _upload_image_segment(self, seg: Image) -> Image:
-        def read_image():
-            payload, filename = read_image_bytes(seg.file)
-            width, height = seg.width, seg.height
-            if width <= 0 or height <= 0:
-                width, height, _ = get_image_info_from_bytes(payload)
-            return payload, filename, width, height, guess_image_ext_from_bytes(payload, filename)
-
-        payload, filename, width, height, ext = await asyncio.to_thread(read_image)
-
-        upload_result = await self._bot.media.upload_bytes(
-            payload,
-            file_type="IMAGE",
-            ext=ext,
-            animated=seg.animated,
-            display_name=seg.display_name or filename,
-            image_size=(width, height),
-        )
-
-        return Image.from_uploaded(
-            file_key=upload_result.file_key,
-            url=upload_result.url,
-            width=width,
-            height=height,
-            file_size=upload_result.file_size,
-            animated=upload_result.animated,
-            display_name=upload_result.display_name,
-        )
+        count = data["unreadCount"]
+        if type(count) is not int or count < 0:
+            raise OopzApiError("invalid unreadCount in system message response", payload=data)
+        return count
 
     async def top_message(self,
                           message_id: str,

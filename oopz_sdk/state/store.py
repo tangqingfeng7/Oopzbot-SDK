@@ -62,6 +62,12 @@ class TTLCache(Generic[T]):
         while len(self._store) > self.max_entries:
             self._store.popitem(last=False)
 
+    def replace(self, key: Hashable, previous: T, value: T) -> None:
+        """补全缓存值，保留过期时间。异步读取期间已更新或淘汰的条目不再写回。"""
+        entry = self._store.get(key)
+        if entry is not None and entry.value == previous:
+            entry.value = copy.deepcopy(value)
+
     def delete(self, key: Hashable) -> None:
         logger.debug(f"DELETE: key: {key}")
         self._store.pop(key, None)

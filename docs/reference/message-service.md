@@ -92,7 +92,7 @@ print(result.message_id)
     | `area` | `str` | 是 | - | 域 ID，不能为空 |
     | `channel` | `str` | 是 | - | 频道 ID，不能为空 |
     | `attachments` | `list[Attachment] \| None` | 否 | `None` | 仅在正文全部使用字符串时手动传入 |
-    | `mention_list` | `list[MentionInfo] \| None` | 否 | `None` | 手动提醒列表。使用 `Mention` 片段时自动加入，按用户 ID 去重。 |
+    | `mention_list` | `list[MentionInfo] \| None` | 否 | `None` | 与 `Mention` 片段按用户 ID 合并，重复时保留第一条手动提醒的属性。 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体，使用 `MentionAll` 片段时自动为 `True` |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签，例如 `IMPORTANT` |
     | `reference_message_id` | `str \| None` | 否 | `None` | 被回复消息 ID |
@@ -170,7 +170,7 @@ print(result.message_id)
     | `target` | `str` | 是 | - | 目标用户 UID，不能为空。 |
     | `channel` | `str \| None` | 否 | `None` | 私信会话 ID；不传时自动调用 `open_private_session()`。 |
     | `attachments` | `list[Attachment] \| None` | 否 | `None` | 仅在正文全部使用字符串时手动传入 |
-    | `mention_list` | `list[MentionInfo] \| None` | 否 | `None` | 手动提醒列表。使用 `Mention` 片段时自动加入，按用户 ID 去重。 |
+    | `mention_list` | `list[MentionInfo] \| None` | 否 | `None` | 与 `Mention` 片段按用户 ID 合并，重复时保留第一条手动提醒的属性。 |
     | `is_mention_all` | `bool` | 否 | `False` | 是否at全体。 |
     | `style_tags` | `list \| None` | 否 | `None` | 样式标签。 |
     | `reference_message_id` | `str \| None` | 否 | `None` | 被回复消息 ID。 |
