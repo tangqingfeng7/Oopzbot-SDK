@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import mimetypes
+from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Coroutine, cast
@@ -48,9 +49,15 @@ class Voice(BaseService):
         self._current_channel: str | None = None
         self._joining: asyncio.Task[models.ChannelSign] | None = None
         self._join_generation = 0
+        # 接管期间，新目标、已发出的入房请求和平台确认的房间可能各不相同。
         self._entering: tuple[str, str] | None = None
-        self._confirmed_entry: tuple[str, str] | None = None
-        self._departed: tuple[str, str] | None = None
+        self._requested_room: tuple[str, str] | None = None
+        self._platform_room: tuple[str, str] | None = None
+        self._releasing: asyncio.Event | None = None
+        self._gateway_room: tuple[str, str] | None = None
+        self._pending_leaves: Counter[tuple[str, str]] = Counter()
+        # 换房期间保留要通知的播放队列，直到新连接成功或断线通知发出。
+        self._disconnect_room: tuple[str, str] | None = None
         self._preparing: asyncio.Task | None = None
         self._page_pending = False
         self._room_tasks: set[asyncio.Task] = set()
@@ -67,6 +74,7 @@ class Voice(BaseService):
 
     async def close(self) -> None:
         self._cancel_join()
+        self._disconnect_room = None
         await self._leave_room(close=True)
 
     async def join(
@@ -80,20 +88,23 @@ class Voice(BaseService):
     ) -> models.ChannelSign:
         if self._bot.is_stopping():
             raise OopzConnectionError("bot is stopping")
-        if self._cancel_join():
-            generation = self._join_generation
-            await self._leave_room()
-            # 清理期间可能又入房或退房，即使新任务已经结束也不能恢复旧请求。
+        room = (area, channel)
+        interrupted = self._cancel_join(room)
+        generation = self._join_generation
+        try:
+            if interrupted:
+                await self._leave_room()
+            # 仅在退房请求发出前，才可接管已确认的同一频道。
+            elif self._releasing is not None and (self._requested_room or self._platform_room != room):
+                await self._releasing.wait()
             if generation != self._join_generation:
                 raise OopzConnectionError("left voice channel during join")
-        previous = (self._current_area, self._current_channel) if self._current_sign is not None else None
-        joining = self._joining = asyncio.create_task(
-            self._join(area, channel, from_area, from_channel, rtc_uid)
-        )
-        try:
-            return await joining
+            self._joining = asyncio.create_task(
+                self._join(room, from_area, from_channel, rtc_uid)
+            )
+            sign = await self._joining
         except BaseException as exc:
-            if self._joining is not joining:
+            if generation != self._join_generation:
                 # 新请求已接管房间，旧请求只转换由退房或换房触发的取消。
                 if isinstance(exc, asyncio.CancelledError):
                     raise OopzConnectionError("left voice channel during join") from exc
@@ -101,34 +112,48 @@ class Voice(BaseService):
             self._joining = None
             self._entering = None
             try:
-                if self._departed or self._confirmed_entry or (self._current_channel and self._current_sign is None):
-                    # 签名返回后本地已切到新频道，连接失败时仍需通知原频道的播放队列。
-                    await self._disconnect(self._departed or previous)
+                if (self._current_channel or self._platform_room) and not self._connected_to_platform():
+                    await self._disconnect()
+                else:
+                    # 接管前一次换房时可能已经退房。
+                    await self._notify_disconnected()
             except OopzAuthError as auth_error:
                 # 后台换房失败时，断线回调的鉴权错误也要交给 Bot 处理。
                 await self._bot._handle_voice_auth_error(auth_error)
             except Exception:
                 logger.warning("leave after failed Voice.join", exc_info=True)
             raise
-        finally:
-            if self._joining is joining:
-                self._joining = None
+        if generation == self._join_generation:
+            self._joining = None
+        return sign
 
     async def _join(
-        self, area: str, channel: str, from_area: str, from_channel: str, rtc_uid: str | int | None,
+        self, room: tuple[str, str], from_area: str, from_channel: str, rtc_uid: str | int | None,
     ) -> models.ChannelSign:
         if rtc_uid is None:
             rtc_uid = (await self._bot.person.get_self_detail()).pid
         rtc_uid = str(rtc_uid)
-        self._entering = (area, channel)
-        sign = await self._bot.channels.enter_channel(
-            channel=channel,
-            area=area,
-            channel_type="VOICE",
-            from_channel=from_channel,
-            from_area=from_area,
-            pid=rtc_uid,
-        )
+        area, channel = room
+        self._requested_room = room
+        try:
+            sign = await self._bot.channels.enter_channel(
+                channel=channel,
+                area=area,
+                channel_type="VOICE",
+                from_channel=from_channel,
+                from_area=from_area,
+                pid=rtc_uid,
+            )
+        except asyncio.CancelledError:
+            # 调用方直接取消换房时，先确认是否仍在原频道。接管请求自行核对。
+            if self._joining is asyncio.current_task():
+                await self._resolve_entry()
+            raise
+        except Exception:
+            self._requested_room = None
+            raise
+        self._track_switch(room)
+        self._requested_room = None
         self._entering = None
         await self._set_room(area, channel)
         # 新房间的心跳和监听任务独立于换房回调。
@@ -137,6 +162,7 @@ class Voice(BaseService):
         async with self._backend_lock:
             await self._connect(sign, rtc_uid)
         self._current_sign = sign
+        self._disconnect_room = room
         heartbeat = asyncio.create_task(self._identity_heartbeat(rtc_uid), name="oopz_voice_identity_heartbeat")
         self._room_tasks.add(heartbeat)
         if self._config.voice_backend == "native":
@@ -159,21 +185,19 @@ class Voice(BaseService):
         if not await self.backend.send_identity(self._config.person_uid, rtc_uid):
             raise RuntimeError("voice identity bridge not ready: Agora signaling is not connected")
 
-    def _cancel_join(self) -> bool:
-        """使等待退房的请求失效，返回是否取消了正在执行的入房任务。"""
+    def _cancel_join(self, target: tuple[str, str] | None = None) -> bool:
+        """中断旧请求，保留尚未确认的入房目标供退房时核对。"""
         self._join_generation += 1
+        self._entering = target
         if self._joining is None:
             return False
         self._joining.cancel()
         self._joining = None
-        self._entering = None
         return True
 
     async def _set_room(self, area: str | None = None, channel: str | None = None) -> None:
         self._reset_playback()
         # 等待旧回调退出前先切换频道，期间收到的移出通知仍能中断新连接。
-        self._confirmed_entry = None
-        self._departed = None
         self._current_sign = None
         self._current_area, self._current_channel = area, channel
         tasks, self._room_tasks = self._room_tasks, set()
@@ -190,106 +214,180 @@ class Voice(BaseService):
 
     async def leave(self) -> None:
         self._cancel_join()
+        self._disconnect_room = None
         await self._leave_room()
 
+    def _connected_to_platform(self) -> bool:
+        return self._current_sign is not None and self._platform_room == (self._current_area, self._current_channel)
+
     async def _leave_room(self, *, close: bool = False) -> None:
-        area, channel = self._current_area, self._current_channel
-        must_leave = area and channel and not self._departed
-        if self._confirmed_entry:
-            # 换房期间平台可能已进入新频道，语音后端仍连着旧频道。
-            area, channel = self._confirmed_entry
-            must_leave = True
-        elif must_leave and self._current_sign is not None and self._config.voice_backend == "native":
-            # 在下一次轮询前停机时，已断开的连接也可能被其他设备接管。
-            must_leave = await self.backend.get_state() != "idle"
+        if self._releasing is not None:
+            generation = self._join_generation
+            await self._finish_cleanup(self._releasing.wait())
+            # 同房重进可能已经拿到签名，仍需释放这次被打断的连接。
+            if generation != self._join_generation or not (close or self._current_channel or self._platform_room):
+                return
+        # 在下一次轮询前停机时，已断开的连接也可能被其他设备接管。
+        if self._connected_to_platform() and self._config.voice_backend == "native":
+            if await self.backend.get_state() == "idle":
+                self._platform_room = None
+        steps = [self._set_room(), self._finish_cleanup(self._release_backend(close))]
+        releasing = None
+        if self._platform_room or self._requested_room:
+            releasing = self._releasing = asyncio.Event()
+            steps.append(self._finish_cleanup(self._leave_platform()))
+
         first_error = None
-        for step in (self._set_room(), self._release_backend(close)):
+        for step in steps:
             try:
                 await step
             except BaseException as exc:
                 if first_error is None:
                     first_error = exc
                 else:
-                    logger.exception("释放语音后端失败")
+                    logger.exception("清理语音房间失败")
+        if releasing is not None:
+            self._releasing = None
+            releasing.set()
+        if first_error is not None:
+            raise first_error
 
-        if must_leave and (area, channel) == self._entering:
-            # 沿用原有的 Oopz 入房状态，重进失败时由 join() 退房。
-            if self._current_channel is None:
-                self._current_area, self._current_channel = area, channel
-        elif must_leave and (area, channel) != (self._current_area, self._current_channel):
+    async def _resolve_entry(self) -> None:
+        """仅在入房请求被取消且网关尚未确认时，核对本账号所在的频道。"""
+        requested = self._requested_room
+        if requested is None:
+            return
+        owner = self._joining
+        try:
+            if requested == self._platform_room:
+                return
+            area, channel = requested
+            actual = await self._bot.channels.get_voice_channel_for_user(area, self._config.person_uid)
+            # 查询期间收到的进出房推送优先于成员列表。
+            if self._requested_room is None or self._platform_room == requested:
+                return
+            if actual == channel:
+                self._track_switch(requested)
+            elif self._platform_room and self._platform_room[0] == area and self._platform_room[1] != actual:
+                self._platform_room = None
+        finally:
+            # 核对期间被退房或停机中断时，请求仍由接管方处理。
+            if self._joining is owner:
+                self._requested_room = None
+
+    async def _leave_platform(self) -> None:
+        if self._joining is not None or self._current_channel is not None:
+            return
+        await self._resolve_entry()
+        room = self._platform_room
+        if room is not None and room != self._entering:
+            self._platform_room = None
+            self._expect_leave(room)
             try:
                 result = await self._bot.channels.leave_voice_channel(
-                    channel=channel, area=area, target=self._config.person_uid,
+                    area=room[0], channel=room[1], target=self._config.person_uid,
                 )
                 if not result.ok:
                     raise OopzApiError(result.message or "failed to leave voice channel")
-            except Exception:
-                if first_error is None:
-                    raise
-                logger.exception("退出 Oopz 语音频道失败")
-        if first_error is not None:
-            raise first_error
+            except (Exception, asyncio.CancelledError):
+                self._consume_leave(room)
+                raise
 
     async def _release_backend(self, close: bool) -> None:
         async with self._backend_lock:
             if self._current_channel is not None:
                 return
-            # 取消调用方时仍要等后端释放音轨和连接，再让下一次入房使用后端。
-            cleanup = asyncio.create_task(self.backend.close() if close else self.backend.leave())
+            if close:
+                await self.backend.close()
+            else:
+                await self.backend.leave()
+
+    async def _finish_cleanup(self, step: Coroutine[Any, Any, Any]) -> None:
+        # 调用方取消等待时，先完成退房再把取消传回去。
+        cleanup = asyncio.create_task(step)
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
             try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                try:
-                    await cleanup
-                except Exception:
-                    logger.exception("取消退房后释放语音后端失败")
-                raise
+                await cleanup
+            except Exception:
+                logger.exception("取消退房后清理语音房间失败")
+            raise
+
+    def _reset_presence(self) -> None:
+        self._gateway_room = None
+        self._pending_leaves.clear()
+
+    def _track_switch(self, room: tuple[str, str]) -> None:
+        # 入房响应和网关推送中先到的一方记录换房，已收到的离房事件无需再等。
+        if self._platform_room is not None and self._platform_room != room:
+            self._expect_leave(self._platform_room)
+        self._platform_room = room
+
+    def _expect_leave(self, room: tuple[str, str]) -> None:
+        # 未订阅时平台不会补发本次退房。
+        if self._bot.is_ready() and room[0] in self._bot.ws._subscribed_areas:
+            self._pending_leaves[room] += 1
+
+    def _consume_leave(self, room: tuple[str, str]) -> bool:
+        """主动退房和换房各对应一次离房推送。"""
+        count = self._pending_leaves.pop(room, 0)
+        if count > 1:
+            self._pending_leaves[room] = count - 1
+        return count > 0
 
     async def _handle_presence(self, event: VoiceChannelPresenceEvent) -> None:
         if self._config.person_uid not in event.persons:
             return
-        area, channel = event.area, event.channel
-        # 入房响应返回前，平台可能已将账号从目标频道移回原频道。
-        current = self._confirmed_entry or (self._current_area, self._current_channel)
+        room = (event.area, event.channel)
         if event.event_name == "voice.enter":
-            if (area, channel) == self._entering:
-                self._confirmed_entry = self._entering
-                if self._current_channel and current != self._entering:
-                    self._departed = current
+            # 快速切回时，中间房间的入房推送也可能还在网关队列里。
+            previous, self._gateway_room = self._gateway_room, room
+            if room in self._pending_leaves and previous != room:
                 return
-            if (area, channel) == current:
+            self._pending_leaves.pop(room, None)
+            if room == self._requested_room:
+                self._track_switch(room)
                 return
-            area, channel = event.from_area or event.area, event.from_channel
-        if (area, channel) == self._entering:
-            # 已从目标频道移出，即使入房响应还在路上也不能开始推流。
-            self._confirmed_entry = None
-            self._cancel_join()
-        elif (area, channel) != current:
+            if room == self._platform_room:
+                return
+            # 入房响应返回前，平台可能已将账号从目标频道移回原频道。
+            room = (event.from_area or event.area, event.from_channel)
+        else:
+            if self._gateway_room == room:
+                self._gateway_room = None
+            if self._consume_leave(room):
+                return
+        if room == self._requested_room:
+            self._requested_room = None
+        elif room != self._platform_room:
             return
-        elif self._entering and event.event_name == "voice.leave":
-            # 主动换房时，离开旧频道的推送可能先于 enter_channel 的响应。
-            self._departed = (area, channel)
+        self._platform_room = None
+        if room == self._entering and self._requested_room is None:
+            # 已从目标频道移出，即使入房响应还在路上也不能开始推流。
+            self._cancel_join()
+        elif self._current_channel is None or (self._entering and event.event_name == "voice.leave"):
             return
         elif self._current_sign is None:
             self._cancel_join()
         # Oopz 已将本账号移出频道，Agora 的连接可能仍在推流。
-        self._departed = (area, channel)
-        await self._disconnect(self._departed)
+        self._disconnect_room = room
+        await self._disconnect()
 
-    async def _disconnect(self, room: tuple[str, str] | None) -> None:
+    async def _disconnect(self) -> None:
         try:
             await self._leave_room()
         finally:
-            if room is not None:
-                await self._notify_disconnected(*room)
+            await self._notify_disconnected()
 
-    async def _notify_disconnected(self, area: str, channel: str) -> None:
-        # 等旧回调退出时可能已经重新入房，旧连接的通知不能打断新连接。
-        if self._current_channel is not None:
+    async def _notify_disconnected(self) -> None:
+        # 旧回调退出与后续换房失败都可能走到这里，等最后一次入房结束再通知一次。
+        if self._current_sign is not None or self._entering is not None or self._joining is not None:
             return
-        if self._joining is not None:
-            self._departed = (area, channel)
+        if self._disconnect_room is None:
             return
+        area, channel = self._disconnect_room
+        self._disconnect_room = None
         event = models.VoiceDisconnectedEvent(area=area, channel=channel)
         await self._bot.dispatcher.dispatch(
             "voice.disconnected", event, self._bot._make_context(event=event),
@@ -424,11 +522,12 @@ class Voice(BaseService):
                 state = await backend.get_state()
                 if state == "idle":
                     # 同账号可能已在另一台设备接管语音，不能再按 UID 踢出。
+                    if self._platform_room == (area, channel):
+                        self._platform_room = None
                     if self._entering:
-                        self._departed = (area, channel)
                         return
                     await self._set_room()
-                    await self._notify_disconnected(area, channel)
+                    await self._notify_disconnected()
                     return
                 if state == "joined" and self._playing_duration is not None:
                     if any(not play.observed for play in self._pending_plays):

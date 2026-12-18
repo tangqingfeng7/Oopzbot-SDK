@@ -321,9 +321,11 @@ class NativeVoiceTransport:
         player, self._player = self._player, None
         if player is None:
             return
-        if self._session is not None:
-            await self._session.unpublish()
-        await player.close()
+        try:
+            if self._session is not None:
+                await self._session.unpublish()
+        finally:
+            await player.close()
 
     async def stop_audio(self) -> None:
         if self._loop is not None:

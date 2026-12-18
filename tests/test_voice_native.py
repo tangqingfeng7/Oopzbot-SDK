@@ -16,7 +16,7 @@ import threading
 import wave
 from array import array
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 from aiohttp import web
@@ -318,6 +318,7 @@ def voice_bot(backend) -> OopzBot:
     bot.voice.backend = backend
     bot.channels.enter_channel = AsyncMock(return_value=ChannelSign(roomId="room", supplierSign="token"))
     bot.channels.leave_voice_channel = AsyncMock(return_value=OperationResult(ok=True))
+    bot.channels.get_voice_channel_for_user = AsyncMock(return_value=None)
     return bot
 
 
@@ -957,6 +958,10 @@ def test_cancelled_switch_does_not_report_natural_end(monkeypatch) -> None:
         try:
             await bot.voice.join(area="a", channel="c", rtc_uid=1234)
             assert (await bot.voice.play_bytes(tone(5)))["ok"]
+            player = room.backend._player
+            assert player is not None
+            decoding = player._fill_task
+            assert decoding is not None
             room.gateway.unpublish_delay = 0.6
             switch = asyncio.create_task(bot.voice.play_bytes(tone(1)))
             await wait_until(lambda: any(msg["_type"] == "unpublish" for msg in room.gateway.messages))
@@ -966,6 +971,7 @@ def test_cancelled_switch_does_not_report_natural_end(monkeypatch) -> None:
             assert await bot.voice.get_state() == "joined"
             await asyncio.sleep(0.4)
             ended.assert_not_awaited()
+            assert decoding.done() and player._decoder is None
         finally:
             await bot.stop()
 
@@ -1018,104 +1024,70 @@ def test_leave_preserves_backend_error_when_platform_also_fails() -> None:
     asyncio.run(main())
 
 
-def test_close_cancels_pending_oopz_entry() -> None:
-    async def main():
-        bot = voice_bot(AsyncMock())
-        entering = asyncio.Event()
-        release = asyncio.Event()
+async def pause_at(operation, request):
+    """让请求停在指定的异步调用，下一次调用恢复原行为。"""
+    started = asyncio.Event()
+    response = asyncio.get_running_loop().create_future()
 
-        async def enter(**kwargs):
-            entering.set()
-            await release.wait()
-            return ChannelSign(roomId="room", supplierSign="token")
+    async def wait(*args, **kwargs):
+        started.set()
+        return await response
 
-        bot.channels.enter_channel.side_effect = enter
-        pending = asyncio.create_task(bot.voice.join(area="a", channel="c", rtc_uid=1234))
-        await asyncio.wait_for(entering.wait(), 2)
-        await bot.voice.close()
-        release.set()
-        with pytest.raises(OopzConnectionError, match="during join"):
-            await pending
-        bot.voice.backend.join.assert_not_awaited()
-        bot.channels.leave_voice_channel.assert_not_awaited()
-        assert bot.voice.current_sign is None and not bot.voice._room_tasks
-
-    asyncio.run(main())
+    operation.side_effect = wait
+    task = asyncio.create_task(request)
+    await asyncio.wait_for(started.wait(), 2)
+    operation.side_effect = None
+    return task, response
 
 
-@pytest.mark.parametrize("last", ["joining", "joined", "failed", "leave", "close"])
+@pytest.mark.parametrize("last", ["joined", "failed", "leave", "close"])
 def test_superseded_join_cannot_resume_after_room_cleanup(last) -> None:
     async def main():
         backend = AsyncMock()
         bot = voice_bot(backend)
         voice = bot.voice
-        first, leaving, left = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        third, connected = asyncio.Event(), asyncio.Event()
+
+        one, _ = await pause_at(backend.join, voice.join(area="a", channel="c1", rtc_uid=1234))
+        two, left = await pause_at(bot.channels.leave_voice_channel, voice.join(area="a", channel="c2", rtc_uid=1234))
 
         async def enter(*, channel, **kwargs):
+            assert two.done()
             return ChannelSign(roomId=channel, supplierSign="token")
 
-        async def connect(*, room_id, **kwargs):
-            if room_id == "c1":
-                first.set()
-                await asyncio.Event().wait()
-            if room_id == "c3":
-                third.set()
-                await connected.wait()
-                if last == "failed":
-                    raise RuntimeError("cannot connect")
-            return True
-
-        async def leave(*, channel, **kwargs):
-            if channel == "c1":
-                leaving.set()
-                await left.wait()
-            return OperationResult(ok=True)
-
         bot.channels.enter_channel.side_effect = enter
-        bot.channels.leave_voice_channel.side_effect = leave
-        backend.join.side_effect = connect
-
-        def join(channel):
-            return asyncio.create_task(voice.join(area="a", channel=channel, rtc_uid=1234))
-
         try:
-            one = join("c1")
-            await asyncio.wait_for(first.wait(), 2)
-            two = join("c2")
-            await asyncio.wait_for(leaving.wait(), 2)
             with pytest.raises(OopzConnectionError, match="during join"):
                 await one
-            if last == "close":
-                await voice.close()
-            elif last == "leave":
-                await voice.leave()
+            if last == "failed":
+                backend.join.side_effect = RuntimeError("cannot connect")
+            if last in ("close", "leave"):
+                final = asyncio.create_task(getattr(voice, last)())
             else:
-                three = join("c3")
-                await asyncio.wait_for(third.wait(), 2)
-                if last == "joined":
-                    connected.set()
-                    await three
-            left.set()
+                final = asyncio.create_task(voice.join(area="a", channel="c3", rtc_uid=1234))
+            await asyncio.sleep(0)
+            assert not final.done()
+            bot.channels.enter_channel.assert_awaited_once()
+            left.set_result(OperationResult(ok=True))
             with pytest.raises(OopzConnectionError, match="during join"):
                 await asyncio.wait_for(two, 2)
-            assert "c2" not in [call.kwargs["channel"] for call in bot.channels.enter_channel.await_args_list]
-            connected.set()
             if last == "failed":
                 with pytest.raises(RuntimeError, match="cannot connect"):
-                    await three
+                    await final
                 assert [call.kwargs["channel"] for call in bot.channels.leave_voice_channel.await_args_list] == ["c1", "c3"]
-            elif last in ("joining", "joined"):
-                assert await three is voice.current_sign
+            elif last == "joined":
+                assert await final is voice.current_sign
                 assert voice.current_sign.rtc_channel_name == "c3"
                 tasks = set(voice._room_tasks)
                 assert len(tasks) == 2
                 await voice.leave()
                 assert all(t.done() for t in tasks)
+            else:
+                await final
+                bot.channels.leave_voice_channel.assert_awaited_once()
+            assert "c2" not in [call.kwargs["channel"] for call in bot.channels.enter_channel.await_args_list]
             assert voice.current_sign is None
         finally:
-            left.set()
-            connected.set()
+            left.cancel()
             await bot.stop()
 
     asyncio.run(main())
@@ -1215,45 +1187,511 @@ def test_cancel_after_voice_enter_before_http_response(switch, action) -> None:
     asyncio.run(main())
 
 
+@pytest.mark.parametrize("stage, last", [
+    ("presence", "same"), ("presence", "enter_failed"), ("presence", "removed"),
+    ("connecting", "same"), ("connecting", "other_failed"), ("connecting", "connect_failed"),
+])
+def test_join_takes_over_pending_switch(stage, last) -> None:
+    async def main():
+        backend = AsyncMock()
+        bot = voice_bot(backend)
+        voice = bot.voice
+        lost = []
+        bot.on_voice_disconnected(lambda ctx, event: lost.append(event.channel))
+        try:
+            await voice.join(area="a", channel="old", rtc_uid=1234)
+            action = bot.channels.enter_channel if stage == "presence" else backend.join
+            first, _ = await pause_at(action, voice.join(area="a", channel="new", rtc_uid=1234))
+            if stage == "presence":
+                await voice_presence(bot, 20, "new", "old")
+            if last in ("enter_failed", "other_failed"):
+                bot.channels.enter_channel.side_effect = OopzApiError("cannot enter")
+            backend.join.return_value = last != "connect_failed"
+            target = "other" if last == "other_failed" else "new"
+            request = voice.join(area="a", channel=target, rtc_uid=1234)
+            if last == "removed":
+                second, _ = await pause_at(bot.channels.enter_channel, request)
+                await voice_presence(bot, 19, "new")
+            else:
+                second = asyncio.create_task(request)
+            with pytest.raises(OopzConnectionError):
+                await asyncio.wait_for(first, 2)
+            if last == "same":
+                assert await asyncio.wait_for(second, 2) is voice.current_sign
+                assert lost == []
+                bot.channels.leave_voice_channel.assert_not_awaited()
+                await voice.leave()
+            elif last == "removed":
+                with pytest.raises(OopzConnectionError):
+                    await asyncio.wait_for(second, 2)
+                assert lost == ["new"]
+            else:
+                error = RuntimeError if last == "connect_failed" else OopzApiError
+                with pytest.raises(error):
+                    await asyncio.wait_for(second, 2)
+                assert lost == ["old"]
+            leave = call(area="a", channel="new", target=bot.config.person_uid)
+            assert bot.channels.leave_voice_channel.await_args_list == ([] if last == "removed" else [leave])
+            assert voice.current_sign is None and not voice._room_tasks
+        finally:
+            await bot.stop()
+
+    asyncio.run(main())
+
+
 @pytest.mark.parametrize("succeeds", [True, False])
 def test_leave_does_not_remove_same_room_while_reentering(succeeds) -> None:
     async def main():
         bot = voice_bot(AsyncMock())
-        leaving, entering = asyncio.Event(), asyncio.Event()
-        left, entered = asyncio.Event(), asyncio.Event()
-
-        async def leave():
-            leaving.set()
-            await left.wait()
-
-        async def enter(**kwargs):
-            entering.set()
-            await entered.wait()
-            if not succeeds:
-                raise OopzApiError("cannot enter")
-            return ChannelSign(roomId="new", supplierSign="token")
-
+        voice = bot.voice
+        await voice.join(area="a", channel="old", rtc_uid=1234)
+        cleanup, left = await pause_at(voice.backend.leave, voice.leave())
+        rejoin, entered = await pause_at(bot.channels.enter_channel, voice.join(area="a", channel="old", rtc_uid=1234))
+        left.set_result(None)
+        await cleanup
         try:
-            await bot.voice.join(area="a", channel="old", rtc_uid=1234)
-            bot.voice.backend.leave.side_effect = leave
-            bot.channels.enter_channel.side_effect = enter
-            cleanup = asyncio.create_task(bot.voice.leave())
-            await asyncio.wait_for(leaving.wait(), 2)
-            rejoin = asyncio.create_task(bot.voice.join(area="a", channel="old", rtc_uid=1234))
-            await asyncio.wait_for(entering.wait(), 2)
-            left.set()
-            await cleanup
             bot.channels.leave_voice_channel.assert_not_awaited()
-            entered.set()
             if succeeds:
+                entered.set_result(ChannelSign(roomId="new", supplierSign="token"))
                 assert await rejoin is bot.voice.current_sign
                 bot.channels.leave_voice_channel.assert_not_awaited()
             else:
+                entered.set_exception(OopzApiError("cannot enter"))
                 with pytest.raises(OopzApiError, match="cannot enter"):
                     await rejoin
                 bot.channels.leave_voice_channel.assert_awaited_once_with(
                     area="a", channel="old", target=bot.config.person_uid,
                 )
+        finally:
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+async def subscribed_voice_bot(area="a"):
+    bot = voice_bot(AsyncMock())
+    bot.voice.backend.get_state.return_value = "joined"
+    bot.ws.transport = AsyncMock(closed=False)
+    lost = []
+    bot.on_voice_disconnected(lambda ctx, event: lost.append(event.channel))
+    await bot._handle_ws_message(json.dumps({"event": 1, "body": {}}))
+    await bot.ws.send_subscribe_area_events([area])
+    return bot, lost
+
+
+async def voice_presence(bot, code, channel, source=""):
+    body = dict(area="a", channel=channel, fromChannel=source, persons=[bot.config.person_uid])
+    await bot._handle_ws_message(json.dumps({"event": code, "body": body}))
+
+
+@pytest.mark.parametrize("next_action", ["same", "switch", "stop", "cancel"])
+def test_platform_leave_finishes_before_reuse_or_stop(next_action) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+        await voice.join(area="a", channel="C", rtc_uid=1234)
+        await voice_presence(bot, 20, "C")
+        old, response = await pause_at(bot.channels.leave_voice_channel, voice.leave())
+
+        async def close_rest():
+            assert old.done()
+
+        async def enter(*, channel, **kwargs):
+            assert old.done()
+            return ChannelSign(roomId=channel, supplierSign="token")
+
+        bot.channels.enter_channel.side_effect = enter
+        bot.rest.close = AsyncMock(side_effect=close_rest)
+        try:
+            if next_action == "stop":
+                pending = asyncio.create_task(bot.stop())
+            else:
+                if next_action == "cancel":
+                    old.cancel()
+                target = "B" if next_action == "switch" else "C"
+                pending = asyncio.create_task(voice.join(area="a", channel=target, rtc_uid=1234))
+            await asyncio.sleep(0)
+            assert not pending.done() and not old.done()
+            bot.channels.enter_channel.assert_awaited_once()
+            bot.rest.close.assert_not_awaited()
+            response.set_result(OperationResult(ok=True))
+            if next_action == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await old
+            else:
+                await old
+            if next_action == "stop":
+                await pending
+                bot.rest.close.assert_awaited_once()
+                voice.backend.close.assert_awaited_once()
+            else:
+                sign = await pending
+                await voice_presence(bot, 19, "C")
+                await voice_presence(bot, 20, target)
+                assert voice.current_sign is sign and not lost
+                await voice_presence(bot, 19, target)
+                assert lost == [target] and voice.current_sign is None
+            bot.channels.leave_voice_channel.assert_awaited_once()
+        finally:
+            response.cancel()
+            await bot.stop()
+
+    asyncio.run(asyncio.wait_for(main(), 5))
+
+
+@pytest.mark.parametrize("action, actual", [
+    ("leave", "C"), ("close", "C"), ("switch", "C"), ("cancel", "C"),
+    ("leave", "other"), ("close", None), ("removed", "C"), ("cancel_switch", "A"),
+    ("cancel_switch", "C"),
+])
+def test_interrupted_entry_before_both_confirmations(action, actual) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+
+        async def lookup(area, uid):
+            if action == "removed":
+                await voice_presence(bot, 20, "C")
+                await voice_presence(bot, 19, "C")
+            return actual
+
+        bot.channels.get_voice_channel_for_user.side_effect = lookup
+        try:
+            if action == "cancel_switch":
+                sign = await voice.join(area="a", channel="A", rtc_uid=1234)
+                await voice_presence(bot, 20, "A")
+            first, _ = await pause_at(bot.channels.enter_channel, voice.join(area="a", channel="C", rtc_uid=1234))
+            cancelled = action in ("cancel", "cancel_switch")
+            if action == "switch":
+                sign = await voice.join(area="a", channel="B", rtc_uid=1234)
+            elif cancelled:
+                first.cancel()
+            elif action == "close":
+                await voice.close()
+            else:
+                await voice.leave()
+            with pytest.raises(asyncio.CancelledError if cancelled else OopzConnectionError):
+                await first
+            bot.channels.get_voice_channel_for_user.assert_awaited_once_with("a", bot.config.person_uid)
+            assert voice.backend.join.await_count == int(action in ("switch", "cancel_switch"))
+            if actual == "C" and action != "removed":
+                bot.channels.leave_voice_channel.assert_awaited_once_with(
+                    area="a", channel="C", target=bot.config.person_uid,
+                )
+                if action == "cancel_switch":
+                    await voice_presence(bot, 19, "A")
+                await voice_presence(bot, 20, "C")
+                await voice_presence(bot, 19, "C")
+            else:
+                bot.channels.leave_voice_channel.assert_not_awaited()
+            assert not voice._pending_leaves
+            if action == "switch" or actual == "A":
+                assert voice.current_sign is sign and not lost
+            else:
+                assert voice.current_sign is None and not voice._room_tasks
+                assert lost == (["A"] if action == "cancel_switch" else [])
+        finally:
+            await bot.stop()
+
+    asyncio.run(asyncio.wait_for(main(), 5))
+
+
+def test_stop_takes_over_cancelled_entry_during_room_lookup() -> None:
+    async def main():
+        bot = voice_bot(AsyncMock())
+        pending, _ = await pause_at(bot.channels.enter_channel, bot.voice.join(area="a", channel="C", rtc_uid=1234))
+        checking = asyncio.Event()
+
+        async def lookup(area, uid):
+            checking.set()
+            await asyncio.Event().wait()
+
+        bot.channels.get_voice_channel_for_user.side_effect = lookup
+        pending.cancel()
+        await checking.wait()
+        bot.channels.get_voice_channel_for_user.side_effect = None
+        bot.channels.get_voice_channel_for_user.return_value = "C"
+        await bot.stop()
+        with pytest.raises(OopzConnectionError):
+            await pending
+        bot.channels.leave_voice_channel.assert_awaited_once_with(
+            area="a", channel="C", target=bot.config.person_uid,
+        )
+        assert bot.voice._requested_room is None and not bot.voice._room_tasks
+
+    asyncio.run(asyncio.wait_for(main(), 5))
+
+
+def test_leave_interrupts_same_room_rejoin_waiting_for_backend() -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+        await voice.join(area="a", channel="C", rtc_uid=1234)
+        old, resume = await pause_at(voice.backend.leave, voice.leave())
+        try:
+            rejoin = asyncio.create_task(voice.join(area="a", channel="C", rtc_uid=1234))
+            await wait_until(lambda: voice._current_channel == "C", timeout=2)
+            last = asyncio.create_task(voice.leave())
+            with pytest.raises(OopzConnectionError):
+                await rejoin
+            resume.set_result(None)
+            await asyncio.gather(old, last)
+            bot.channels.leave_voice_channel.assert_awaited_once_with(
+                area="a", channel="C", target=bot.config.person_uid,
+            )
+            assert voice.current_sign is None and not voice._room_tasks and not lost
+        finally:
+            resume.cancel()
+            await bot.stop()
+
+    asyncio.run(asyncio.wait_for(main(), 5))
+
+
+@pytest.mark.parametrize("takeover, outcome", [
+    ("same", "return"), ("same", "removed"), ("same", "moved"),
+    ("other", "return"), ("other", "failed"), ("other", "enter_first"), ("other", "leave_first"),
+    ("leave", "idle"), ("close", "idle"),
+])
+def test_late_entry_during_join_takeover(takeover, outcome) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+        active = outcome in ("enter_first", "leave_first")
+
+        def join(channel):
+            return voice.join(area="a", channel=channel, rtc_uid=1234)
+
+        if active:
+            await join("B")
+            await voice_presence(bot, 20, "B")
+        first, _ = await pause_at(bot.channels.enter_channel, join("C"))
+        if takeover in ("leave", "close"):
+            request = getattr(voice, takeover)()
+        else:
+            request = join("C" if takeover == "same" else "B")
+        release = voice.backend.close if takeover == "close" else voice.backend.leave
+        last, resume = await pause_at(release, request)
+        try:
+            with pytest.raises(OopzConnectionError):
+                await first
+
+            # 首次入 C 已在平台生效，确认推送在释放旧连接期间才送达。
+            if outcome == "leave_first":
+                await voice_presence(bot, 19, "B")
+            await voice_presence(bot, 20, "C", "B" if active else "")
+            if outcome == "enter_first":
+                await voice_presence(bot, 19, "B")
+            if takeover == "same":
+                second, last = last, asyncio.create_task(join("B"))
+                await wait_until(lambda: voice._entering == ("a", "B"), timeout=2)
+            if outcome == "removed":
+                await voice_presence(bot, 19, "C")
+            elif outcome == "moved":
+                await voice_presence(bot, 20, "D", "C")
+            failed = outcome in ("failed", "removed", "moved")
+            if failed:
+                bot.channels.enter_channel.side_effect = OopzApiError("cannot enter B")
+            resume.set_result(None)
+            if takeover == "same":
+                with pytest.raises(OopzConnectionError):
+                    await second
+            if failed:
+                with pytest.raises(OopzApiError, match="cannot enter B"):
+                    await last
+            elif outcome == "idle":
+                await last
+            else:
+                assert await last is voice.current_sign
+                assert bot.channels.enter_channel.await_args.kwargs["channel"] == "B"
+
+            leave = call(area="a", channel="C", target=bot.config.person_uid)
+            bot.channels.get_voice_channel_for_user.assert_not_awaited()
+            assert bot.channels.leave_voice_channel.await_args_list == (
+                [] if outcome in ("removed", "moved") else [leave]
+            )
+            assert not lost
+            if outcome == "return" or active:
+                sign = await join("C")
+                await voice_presence(bot, 19, "C")
+                await voice_presence(bot, 20, "B")
+                await voice_presence(bot, 19, "B")
+                await voice_presence(bot, 20, "C", "B")
+                assert voice.current_sign is sign and not lost
+                await voice_presence(bot, 19, "C")
+                assert lost == ["C"]
+            assert voice.current_sign is None and not voice._room_tasks
+        finally:
+            resume.cancel()
+            await bot.stop()
+
+    asyncio.run(asyncio.wait_for(main(), 5))
+
+
+@pytest.mark.parametrize("action", ["removed", "moved", "offline"])
+def test_removal_during_backend_release(action) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+
+        async def release():
+            if action == "offline":
+                await bot._mark_offline()
+            elif action == "moved":
+                await voice_presence(bot, 20, "other", "c")
+            else:
+                await voice_presence(bot, 19, "c")
+
+        try:
+            await voice.join(area="a", channel="c", rtc_uid=1234)
+            await voice_presence(bot, 20, "c")
+            voice.backend.leave.side_effect = release
+            await voice.leave()
+            expected = call(area="a", channel="c", target=bot.config.person_uid)
+            assert bot.channels.leave_voice_channel.await_args_list == ([expected] if action == "offline" else [])
+            assert not lost
+            voice.backend.leave.side_effect = None
+            await voice.join(area="a", channel="c", rtc_uid=1234)
+            await voice_presence(bot, 20, "c")
+            await voice_presence(bot, 19, "c")
+            assert voice.current_sign is None and lost == ["c"]
+        finally:
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("target", ["A", "B"])
+def test_presence_while_replacing_unfinished_join(target) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+        await voice.join(area="a", channel="A", rtc_uid=1234)
+        await voice_presence(bot, 20, "A")
+        first, _ = await pause_at(voice.backend.join, voice.join(area="a", channel="B", rtc_uid=1234))
+        if target == "B":
+            await voice_presence(bot, 20, "B", "A")
+        second, resume = await pause_at(voice.backend.leave, voice.join(area="a", channel=target, rtc_uid=1234))
+        try:
+            with pytest.raises(OopzConnectionError):
+                await first
+            if target == "B":
+                removal = asyncio.create_task(voice_presence(bot, 19, "B"))
+                await wait_until(lambda: voice._entering is None, timeout=2)
+                resume.set_result(None)
+                await removal
+                with pytest.raises(OopzConnectionError):
+                    await second
+                assert lost == ["B"]
+                bot.channels.leave_voice_channel.assert_not_awaited()
+            else:
+                await asyncio.wait_for(voice_presence(bot, 20, "B", "A"), 2)
+                resume.set_result(None)
+                sign = await second
+                await voice_presence(bot, 19, "A")
+                await voice_presence(bot, 19, "B")
+                await voice_presence(bot, 20, "A")
+                assert voice.current_sign is sign and not lost
+                bot.channels.leave_voice_channel.assert_awaited_once_with(
+                    area="a", channel="B", target=bot.config.person_uid,
+                )
+        finally:
+            resume.cancel()
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("arrival", ["request", "connecting", "joined", "queued", "leave_first", "early_enter"])
+def test_switch_back_ignores_only_previous_move(arrival) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot()
+        voice = bot.voice
+
+        async def enter(*, channel, **kwargs):
+            if channel == "B" and arrival == "early_enter":
+                await voice_presence(bot, 20, "B", "A")
+            elif channel == "B" and arrival == "leave_first":
+                await voice_presence(bot, 19, "A")
+            elif channel == "A" and arrival == "request":
+                await voice_presence(bot, 19, "A")
+            return ChannelSign(roomId=channel, supplierSign="token")
+
+        async def connect(**kwargs):
+            await voice_presence(bot, 19, "A")
+            return True
+
+        try:
+            await voice.join(area="a", channel="A", rtc_uid=1234)
+            await voice_presence(bot, 20, "A")
+            bot.channels.enter_channel.side_effect = enter
+            await voice.join(area="a", channel="B", rtc_uid=1234)
+            if arrival not in ("queued", "early_enter"):
+                await voice_presence(bot, 20, "B", "A")
+            if arrival == "connecting":
+                voice.backend.join.side_effect = connect
+            sign = await voice.join(area="a", channel="A", rtc_uid=1234)
+            if arrival == "queued":
+                await voice_presence(bot, 20, "B", "A")
+            if arrival in ("joined", "queued", "early_enter"):
+                await voice_presence(bot, 19, "A")
+            await voice_presence(bot, 19, "B")
+            await voice_presence(bot, 20, "A", "B")
+            assert voice.current_sign is sign and not lost
+            await voice_presence(bot, 20, "B", "A")
+            assert voice.current_sign is None and lost == ["A"]
+            bot.channels.leave_voice_channel.assert_not_awaited()
+        finally:
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("arrival", [
+    "before_join", "entering", "connected", "queued_entering", "queued_connected", "queued_twice",
+    "new_entry", "offline", "subscribe_late",
+])
+def test_explicit_leave_then_rejoin_consumes_only_own_leave(arrival) -> None:
+    async def main():
+        bot, lost = await subscribed_voice_bot("b" if arrival == "subscribe_late" else "a")
+        voice = bot.voice
+
+        async def queued_events():
+            for code in (20, 19) * (2 if arrival == "queued_twice" else 1) + (20,):
+                await voice_presence(bot, code, "c")
+
+        async def reenter(**kwargs):
+            if arrival == "entering":
+                await voice_presence(bot, 19, "c")
+            elif arrival == "queued_entering":
+                await queued_events()
+            return ChannelSign(roomId="c", supplierSign="token")
+
+        try:
+            await voice.join(area="a", channel="c", rtc_uid=1234)
+            if not arrival.startswith("queued") and arrival != "subscribe_late":
+                await voice_presence(bot, 20, "c")
+            await voice.leave()
+            if arrival == "before_join":
+                await voice_presence(bot, 19, "c")
+            elif arrival == "subscribe_late":
+                await bot.ws.send_subscribe_area_events(["a"])
+            elif arrival == "offline":
+                await bot._mark_offline()
+            elif arrival == "queued_twice":
+                await voice.join(area="a", channel="c", rtc_uid=1234)
+                await voice.leave()
+            bot.channels.enter_channel.side_effect = reenter
+            sign = await voice.join(area="a", channel="c", rtc_uid=1234)
+            if arrival in ("queued_connected", "queued_twice"):
+                await queued_events()
+            elif arrival == "connected":
+                await voice_presence(bot, 19, "c")
+            elif arrival in ("new_entry", "subscribe_late"):
+                await voice_presence(bot, 20, "c")
+            assert voice.current_sign is sign and not lost
+            await voice_presence(bot, 19, "c")
+            assert voice.current_sign is None and lost == ["c"]
+            assert bot.channels.leave_voice_channel.await_count == (2 if arrival == "queued_twice" else 1)
         finally:
             await bot.stop()
 
@@ -1270,7 +1708,7 @@ def test_same_room_rejoin_defers_disconnect_until_enter_result(succeeds) -> None
 
         async def enter(**kwargs):
             backend.get_state.return_value = "idle"
-            await wait_until(lambda: bot.voice._departed == ("a", "old"), timeout=2)
+            await wait_until(lambda: bot.voice._platform_room is None, timeout=2)
             lost.assert_not_awaited()
             if not succeeds:
                 raise OopzApiError("cannot enter")
@@ -1296,37 +1734,44 @@ def test_same_room_rejoin_defers_disconnect_until_enter_result(succeeds) -> None
     asyncio.run(main())
 
 
+async def hold_old_room_cleanup(bot, source, release):
+    backend = bot.voice.backend
+    backend.play_bytes.return_value = {"ok": True, "duration": 1}
+    backend.get_state.return_value = "joined"
+    waiting, cleaning = asyncio.Event(), asyncio.Event()
+
+    @bot.on_voice_play_end
+    async def play_next(ctx, event):
+        waiting.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    await bot.voice.join(area="a", channel="old", rtc_uid=1234)
+    await bot.voice.play_bytes(b"track")
+    await asyncio.wait_for(waiting.wait(), 2)
+    if source == "presence":
+        body = {"area": "a", "channel": "old", "persons": [bot.config.person_uid]}
+        removal = asyncio.create_task(bot._handle_ws_message(json.dumps({"event": 19, "body": body})))
+    else:
+        removal = next(t for t in bot.voice._room_tasks if t.get_name() == "oopz_voice_watch_native")
+        backend.get_state.return_value = "idle"
+    await asyncio.wait_for(cleaning.wait(), 2)
+    backend.get_state.return_value = "joined"
+    return removal
+
+
 @pytest.mark.parametrize("source, destination", [("presence", "new"), ("presence", "old"), ("idle", "old")])
 def test_old_room_cleanup_cannot_leave_a_new_connection(source, destination) -> None:
     async def main():
         bot = voice_bot(AsyncMock())
         lost = AsyncMock()
         bot.on_voice_disconnected(lost)
-        bot.voice.backend.play_bytes.return_value = {"ok": True, "duration": 1}
-        bot.voice.backend.get_state.return_value = "joined"
-        waiting, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-        @bot.on_voice_play_end
-        async def play_next(ctx, event):
-            waiting.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                cleaning.set()
-                await release.wait()
-
+        release = asyncio.Event()
         try:
-            await bot.voice.join(area="a", channel="old", rtc_uid=1234)
-            await bot.voice.play_bytes(b"track")
-            await asyncio.wait_for(waiting.wait(), 2)
-            if source == "presence":
-                body = {"area": "a", "channel": "old", "persons": [bot.config.person_uid]}
-                removal = asyncio.create_task(bot._handle_ws_message(json.dumps({"event": 19, "body": body})))
-            else:
-                removal = next(t for t in bot.voice._room_tasks if t.get_name() == "oopz_voice_watch_native")
-                bot.voice.backend.get_state.return_value = "idle"
-            await asyncio.wait_for(cleaning.wait(), 2)
-            bot.voice.backend.get_state.return_value = "joined"
+            removal = await hold_old_room_cleanup(bot, source, release)
             sign = await asyncio.wait_for(bot.voice.join(area="a", channel=destination, rtc_uid=1234), 2)
             release.set()
             await removal
@@ -1335,6 +1780,53 @@ def test_old_room_cleanup_cannot_leave_a_new_connection(source, destination) -> 
             lost.assert_not_awaited()
         finally:
             release.set()
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("reconnected, outcome", [
+    (False, "joined"), (False, "enter_failed"), (False, "late_cleanup"),
+    (True, "joined"), (True, "connecting"), (True, "enter_failed"),
+])
+def test_old_disconnect_waits_for_superseding_join_cleanup(reconnected, outcome) -> None:
+    async def main():
+        backend = AsyncMock()
+        bot = voice_bot(backend)
+        voice = bot.voice
+        lost = []
+        bot.on_voice_disconnected(lambda ctx, event: lost.append(event.channel))
+        release = asyncio.Event()
+        watch = await hold_old_room_cleanup(bot, "idle", release)
+        if reconnected:
+            await voice.join(area="a", channel="old", rtc_uid=1234)
+        first, _ = await pause_at(bot.channels.enter_channel, voice.join(area="a", channel="first", rtc_uid=1234))
+        if outcome in ("enter_failed", "late_cleanup"):
+            bot.channels.enter_channel.side_effect = OopzApiError("cannot enter")
+        action = backend.join if outcome == "connecting" else backend.leave
+        last, resume = await pause_at(action, voice.join(area="a", channel="last", rtc_uid=1234))
+        try:
+            if outcome != "late_cleanup":
+                release.set()
+                await asyncio.wait_for(watch, 2)
+            assert lost == []
+            resume.set_result(False if outcome == "connecting" else None)
+            with pytest.raises(OopzConnectionError):
+                await first
+            if outcome == "joined":
+                assert await last is voice.current_sign
+            else:
+                error = OopzApiError if outcome in ("enter_failed", "late_cleanup") else RuntimeError
+                with pytest.raises(error):
+                    await last
+            assert lost == ([] if outcome == "joined" else ["old"])
+            if outcome == "late_cleanup":
+                release.set()
+                await asyncio.wait_for(watch, 2)
+                assert lost == ["old"]
+        finally:
+            release.set()
+            resume.cancel()
             await bot.stop()
 
     asyncio.run(main())

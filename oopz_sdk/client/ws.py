@@ -73,6 +73,7 @@ class OopzWSClient:
         self._auth_manager = auth_manager
 
         self.transport = WebSocketTransport(config)
+        self._subscribed_areas: set[str] = set()
 
         self._state = _WSState.STOPPED
         self._token_state = _TokenState.CURRENT
@@ -184,6 +185,7 @@ class OopzWSClient:
                     fatal_error = runtime_error
 
             finally:
+                self._subscribed_areas.clear()
                 if self._heartbeat_task:
                     self._heartbeat_task.cancel()
                     await asyncio.gather(self._heartbeat_task, return_exceptions=True)
@@ -518,3 +520,4 @@ class OopzWSClient:
                 "event": EVENT_SUBSCRIBE_AREA_EVENTS,
             }
         )
+        self._subscribed_areas.update(clean_areas)

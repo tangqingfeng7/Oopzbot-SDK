@@ -56,6 +56,7 @@ class OopzBot:
         self.parser = EventParser()
         self._ready = False
         self._run_task: asyncio.Task | None = None
+        self._run_cancelling = False
         self._stop_done: asyncio.Event | None = None
         self._run_error: Exception | asyncio.CancelledError | None = None
 
@@ -237,6 +238,12 @@ class OopzBot:
         if self._run_task is not None and self._run_error is None:
             self._run_error = error
 
+    def _cancel_run_task(self, task: asyncio.Task) -> None:
+        # 语音错误回调和调用方都可能中断网关，重复取消会打断离线清理。
+        if not self._run_cancelling:
+            self._run_cancelling = True
+            task.cancel()
+
     async def start(self):
         if self._run_task is not None or self._stop_done is not None:
             raise RuntimeError("OopzBot is already running")
@@ -249,7 +256,7 @@ class OopzBot:
             if isinstance(exc, asyncio.CancelledError) and not self._run_task.done():
                 # 先标记停机，再取消网关，避免离线 Webhook 在清理期间执行新动作。
                 self._record_run_error(exc)
-                self._run_task.cancel()
+                self._cancel_run_task(self._run_task)
                 await asyncio.gather(self._run_task, return_exceptions=True)
             try:
                 await self.stop()
@@ -261,6 +268,7 @@ class OopzBot:
         finally:
             self._run_error = None
             self._run_task = None
+            self._run_cancelling = False
             # 单独停止网关时保留其他服务，调用 bot.stop() 时等退房完成。
             if self._stop_done is not None:
                 await self._stop_done.wait()
@@ -294,6 +302,7 @@ class OopzBot:
         if not self._ready:
             return
         self._ready = False
+        self.voice._reset_presence()
         try:
             await self.dispatcher.dispatch("offline", None, self._make_context())
         except OopzAuthError as exc:
@@ -432,19 +441,17 @@ class OopzBot:
         if asyncio.current_task() is self._run_task:
             # 网关回调内的换房错误由网关统一上报，避免取消正在执行的回调。
             raise error
-        if self._run_task is not None:
-            self._run_error = error
+        self._record_run_error(error)
         try:
             await self._handle_error(error)
         finally:
-            if self._run_task is not None:
-                # 网关可能还在等待 Webhook 或消息回调，关闭套接字无法中断这些等待。
-                self._run_task.cancel()
-            else:
+            if self._run_task is None:
                 try:
                     await self.voice.close()
                 except Exception:
                     logger.exception("处理语音鉴权错误时无法关闭连接")
+            elif self._run_error is error and self._stop_done is None:
+                self._cancel_run_task(self._run_task)
 
     async def _handle_close(self, close_info: CloseInfo) -> None:
         if not close_info.reconnecting:

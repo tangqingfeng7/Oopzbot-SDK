@@ -1969,6 +1969,55 @@ class OneBotTest(IsolatedAsyncioTestCase):
         assert raised.exception is error
         assert bot.rest.transport._client_session.closed
 
+    async def test_voice_auth_error_and_cancel_preserve_first_error_and_offline_handlers(self) -> None:
+        bot = self.bot
+        bot.config.warmup_self_identity = False
+        bot.ws.transport = AsyncMock(closed=False)
+        bot.ws.transport.recv.return_value = json.dumps({"event": 1, "body": {}})
+        ready, reporting, offline, release = (asyncio.Event() for _ in range(4))
+        error = OopzAuthError("voice callback")
+        errors = []
+
+        @bot.on_error
+        async def report(ctx, exc):
+            errors.append(exc)
+            reporting.set()
+            await offline.wait()
+
+        @bot.on_ready
+        async def online(ctx):
+            ready.set()
+            await asyncio.Event().wait()
+
+        @bot.on("offline")
+        async def cleanup(ctx, event):
+            offline.set()
+            await release.wait()
+
+        async def voice_error(first):
+            if first is asyncio.CancelledError:
+                await offline.wait()
+            await bot._handle_voice_auth_error(error)
+
+        last = AsyncMock()
+        bot.on("offline")(last)
+        for first in (asyncio.CancelledError, OopzAuthError):
+            for event in (ready, reporting, offline, release):
+                event.clear()
+            running = asyncio.create_task(bot.start())
+            await asyncio.wait_for(ready.wait(), 2)
+            auth = asyncio.create_task(voice_error(first))
+            if first is OopzAuthError:
+                await asyncio.wait_for(reporting.wait(), 2)
+            running.cancel()
+            await asyncio.wait_for(offline.wait(), 2)
+            await asyncio.wait_for(auth, 2)
+            release.set()
+            with self.assertRaises(first):
+                await asyncio.wait_for(running, 2)
+        assert errors == [error, error]
+        assert last.await_count == 2
+
     async def test_restart_after_gateway_callback_auth_error(self) -> None:
         self.bot.config.warmup_self_identity = False
         transport = self.bot.ws.transport = AsyncMock(closed=False)
