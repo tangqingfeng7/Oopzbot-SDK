@@ -255,7 +255,7 @@ print(info.home_page_channel_id)
 
 ## `edit_area_name(area, name)`
 
-修改指定域的名称。`area` 是域 ID，`name` 是新的域名称，两者均为非空字符串。返回 `OperationResult`。
+将域 `area` 改名为 `name`，两者均为非空字符串。返回 `OperationResult`。
 
 ```python
 result = await client.areas.edit_area_name(area, "活动交流区")
@@ -623,7 +623,7 @@ print(result)
 
 === "返回值"
 
-    返回 `NamePopulationResult`，可以读取 `result.areas_named` 和 `result.channels_named`。
+    返回 `NamePopulationResult`。
 
     | 字段 | 类型 | 说明 |
     | --- | --- | --- |

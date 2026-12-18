@@ -15,11 +15,11 @@ async def on_song(message, ctx):
         await ctx.reply(*reply)
 ```
 
-再次发送已上传的图片时，直接把带有宽高的 `ImageAttachment` 传给 `.image()`。同一客户端近期上传或读取过的图片，也可以用 `Image(file_key=...)` 复用。更多示例见[富文本和图文混排](../guide/messaging.md#富文本和图文混排)。
+已有带宽高的 `ImageAttachment` 时可直接传给 `.image()`。同一客户端也能用 [`Image(file_key=...)` 复用图片](../reference/media-service.md#复用图片)。
 
 ## 使用图片消息段
 
-在当前目录准备 `demo.png`，设置[登录环境变量](../guide/configuration.md#账号密码登录)、`OOPZ_AREA_ID` 和 `OOPZ_CHANNEL_ID`。使用 `Image.from_file()` 时，SDK 会读取图片尺寸、上传图片并构造消息内容。
+在当前目录准备 `demo.png`，设置[登录环境变量](../guide/configuration.md#账号密码登录)、`OOPZ_AREA_ID` 和 `OOPZ_CHANNEL_ID`。发送时 SDK 会自动上传图片。
 
 ```python
 import asyncio

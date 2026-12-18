@@ -4,23 +4,13 @@
 
 ## `VoicePlayEndEvent`
 
-原生语音后端自然播完一首音频时，SDK 在本地分发 `voice.play_end`。回调签名为 `handler(ctx, event)`。
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `area` | `str` | 域 ID。 |
-| `channel` | `str` | 语音频道 ID。 |
-| `duration` | `float` | 音频总时长，单位为秒。 |
+原生语音自然播完时触发 `voice.play_end`。回调 `handler(ctx, event)` 中，`event.area` 和 `event.channel` 是域和语音频道 ID，`event.duration` 是音频时长（秒，`float`）。
 
 ## `VoiceDisconnectedEvent`
 
-原生后端和浏览器后端在收到本账号被移出当前频道、切换频道的[域事件](../guide/configuration.md#接受来自域的事件推送)时，都会分发 `voice.disconnected`。原生后端还能识别连接终止和重连失败。事件的 `area` 和 `channel` 为断开前的域 ID 和语音频道 ID，均为字符串。回调触发时 `bot.voice.current_sign` 已清空。主动调用 `voice.leave()` 和暂时断线重连不会触发此事件。
+[订阅域事件](../guide/configuration.md#接受来自域的事件推送)后，本账号被移出或移到其他频道时会触发 `voice.disconnected`。原生后端还会报告连接终止和重连失败。主动退房或短暂重连不会触发。`area` 和 `channel` 是断开前的域和语音频道 ID。
 
-```python
-@bot.on_voice_disconnected
-async def on_disconnect(ctx, event):
-    print("语音连接中断", event.area, event.channel)
-```
+两个事件的回调示例见[播放结束事件](voice-service.md#播放结束事件)。
 
 ## 公共字段
 
@@ -57,15 +47,15 @@ async def on_disconnect(ctx, event):
 
 ## `FriendRequestEvent`
 
-收到好友申请时触发 `friend.request`（2）。`person` 是申请人 UID，`friend_request_id` 是申请编号。处理好友请求时，将两者传给 `bot.person.post_friendship_response()`。事件还包含 `name`、`avatar`、`type` 和 `create_time`。
+收到 `friend.request` 时，将申请人 UID `person` 和申请编号 `friend_request_id` 传给 `bot.person.post_friendship_response()`。事件还包含 `name`、`avatar`、`type` 和 `create_time`。
 
 ## `FriendDeleteEvent`
 
-好友删除当前账号时触发 `friend.delete`（4）。`person` 是对方的 UID。
+好友删除当前账号时触发 `friend.delete`，`person` 为对方 UID。
 
 ## `MessageReactionEvent`
 
-有人添加或撤回表情反应时触发 `message.reaction`（32）。`area`、`channel` 和 `message_id` 定位消息，`person` 是操作用户的 UID，`emoji` 和 `type` 标识表情和操作类型。
+添加或撤回表情时触发 `message.reaction`。`area`、`channel` 和 `message_id` 定位消息，`person` 是操作人 UID，`emoji` 和 `type` 分别表示表情和操作类型。
 
 ```python
 @bot.on("message.reaction")

@@ -4,17 +4,7 @@
 
 ## 复用图片
 
-同一客户端可以用 `file_key` 复用最近上传或收到的图片。读取历史消息、引用原文和私信会话预览时，SDK 也会缓存其中的图片附件。缓存最多保留 1000 条，有效期从最近一次上传、收到或查询到该图片起算 5 分钟。只用 `file_key` 发送时，即使需要下载图片补全尺寸，也不会延长有效期。
-
-同一个 `file_key` 传入新的签名 URL 后，后续发送会使用新地址。收到消息或读取历史时，附件缺少的宽高、文件大小、动图标记、文件名和预览图信息会从缓存中补上。跨进程或缓存过期后，需要提供有效的签名 URL。
-
-缺少图片尺寸时，SDK 会下载图片读取宽高。下载期间如果收到或查到同一张图的新签名地址，本次发送和后续复用都使用新地址。下载结果只补充缺少的图片信息，保留新附件的有效期。
-
-`await client.media.prepare_image(image)` 接受 `Image`，返回带 `file_key`、签名地址和尺寸的图片段。上传本地文件、图片字节或网络图片时会识别实际格式和动图标记，同时保留调用方指定的有效宽高。已上传的图片可直接复用。消息发送和 OneBot v12 的 `upload_file` 共用这套处理。
-
-`Image` 同时带有本地文件、`file_key` 和 `url` 时，SDK 优先使用上传结果，无需再次读取本地文件。只有外部图片地址时，传 `Image(url="https://example.com/cover.png")`，发送时会下载并上传到 Oopz。
-
-下载图片时沿用客户端设置的代理和超时，使用独立会话，不携带网关请求头和 Cookie。需要下载读取尺寸时，SDK 在成功读取图片宽高后才缓存发送参数。图片下载失败或文件损坏时，可以用有效地址重新发送。
+同一客户端可以用 `file_key` 复用最近上传、收到或查询过的图片，包括历史消息、引用原文和私信预览中的图片。
 
 ```python
 from oopz_sdk.models.segment import Image
@@ -22,6 +12,10 @@ from oopz_sdk.models.segment import Image
 uploaded = await client.media.upload_file("cover.png", file_type="IMAGE", ext="png")
 await client.messages.send_message(Image(file_key=uploaded.file_key), area=area, channel=channel)
 ```
+
+图片信息最多缓存 1000 条，有效期 5 分钟。只用 `file_key` 重发不会延长有效期。跨进程或缓存失效后，使用 `Image(file_key=key, url=signed_url)` 提供有效的签名地址。缺少宽高时，SDK 会下载图片读取尺寸。
+
+外部图片用 `Image(url="https://example.com/cover.png")`，发送时自动下载并上传。需要提前准备图片时，`await client.media.prepare_image(image)` 返回带 `file_key`、签名地址和尺寸的 `Image`。
 
 ---
 
@@ -49,7 +43,7 @@ print(uploaded.url)
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
     | `file` | `ImageInput` | 是 | - | 图片输入。支持本地路径、`os.PathLike`、图片 bytes / `bytearray` / `memoryview`、base64 字符串、`data:image/...;base64,...` 和 file-like 对象。 |
-    | `file_type` | `str` | 是 | - | 图片传 `IMAGE`，SDK 会去除首尾空白并转成大写。 |
+    | `file_type` | `str` | 是 | - | 图片传 `IMAGE`。 |
     | `ext` | `str` | 是 | - | 文件扩展名，例如 `png`、`jpg`、`.png`。该值会原样传给上传 ticket 接口。 |
     | `animated` | `bool` | 否 | `False` | 是否为动画图片或动态资源。 |
     | `display_name` | `str` | 否 | `""` | 展示文件名。不传时会使用输入中的文件名提示；纯 bytes / base64 默认使用 `image`。 |
@@ -112,7 +106,7 @@ uploaded = await client.media.upload_bytes(
     | `ext` | `str` | 是 | - | 文件扩展名，例如 `png`、`jpg`、`.png`。 |
     | `animated` | `bool` | 否 | `False` | 是否为动画图片或动态资源。 |
     | `display_name` | `str` | 否 | `""` | 展示文件名。不传时默认使用 `image`。 |
-    | `image_size` | `tuple[int, int]` | 否 | `None` | 图片的宽和高（像素），两者都必须大于零。省略时从上传内容读取并缓存，复用 `file_key` 无需再次下载图片。 |
+    | `image_size` | `tuple[int, int]` | 否 | `None` | 宽度和高度（像素），均为正整数。省略时从图片读取。 |
 
 === "异常"
 
@@ -174,7 +168,7 @@ await bot.messages.send_message(
     | `preview_file_key` | `str` | `""` | 预览文件 key。 |
     | `is_uploaded` | `bool` | - | 是否已经有 `file_key` 和 `url`。 |
     | `has_file` | `bool` | - | 是否带有待上传图片输入。 |
-    | `can_send` | `bool` | - | 有本地文件或同时有 `file_key` 和 `url` 时为 `True`。该属性不查缓存也不下载图片，只传 `file_key` 或只传 `url` 时返回 `False`。 |
+    | `can_send` | `bool` | - | 有本地文件或同时有 `file_key` 和 `url` 时为 `True`。此属性不查缓存。 |
 
     `Image(file_path=...)` 仍可作为旧参数兼容写法使用，但实例属性统一是 `file`，不再提供 `file_path`、`local_path`、`source_path` 或 `has_local_file`。
 

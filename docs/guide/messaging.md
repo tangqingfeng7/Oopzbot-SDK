@@ -85,7 +85,7 @@ await bot.messages.send_private_message(
 
 ## 查询消息
 
-用 `bot.messages.list_sessions()` 找到私信会话。读取私信时传 `session_id`，读取频道消息时传域和频道 ID。两者都可以用 `before_message_id` 读取更早的消息。
+查询频道历史时传域和频道 ID，查询私信历史时传 `bot.messages.list_sessions()` 返回的 `session_id`。向前翻页时，把上一页最后一条消息的 ID 传给 `before_message_id`。
 
 ```python
 page = await bot.messages.get_channel_messages(area, channel, size=20)
@@ -95,13 +95,7 @@ if page:
     )
 ```
 
-更多查询示例见 [Message Service](../reference/message-service.md)，包括置顶列表、频道未读数、未读 @ 和系统消息未读数。
-
-设置登录环境变量、`OOPZ_AREA_ID` 和 `OOPZ_CHANNEL_ID` 后，在仓库根目录运行查询示例。
-
-```bash
-python examples/message_queries.py
-```
+设置登录环境变量、`OOPZ_AREA_ID` 和 `OOPZ_CHANNEL_ID` 后，运行 `python examples/message_queries.py`。置顶消息和未读数查询见 [Message Service](../reference/message-service.md)。
 
 ## 在事件中进行快捷动作
 

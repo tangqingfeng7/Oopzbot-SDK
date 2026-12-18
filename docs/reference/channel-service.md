@@ -466,7 +466,7 @@ else:
 
 === "说明"
 
-    该方法通过 `get_voice_channel_members(area)` 查询域内所有语音频道的成员，返回包含指定用户的频道 ID。
+    批量查成员所在频道时，用 `get_voice_channel_members(area)` 一次取回各频道的成员列表。
 
 ---
 

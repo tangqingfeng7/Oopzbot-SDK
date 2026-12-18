@@ -38,34 +38,29 @@ print(session.session_id)
 
 ## `list_sessions(last_time="0")`
 
-返回最近的私信会话 `list[PrivateSession]`。`last_time` 对应接口的 `lastTime`，默认为 `"0"`。传入上次的时间仍可能返回相同会话。要翻阅某个会话的历史消息，使用 `get_private_messages()` 的 `before_message_id`。
+返回最近的私信会话 `list[PrivateSession]`。`last_time` 是会话更新时间，传上次的值可能返回重复会话。查更早的消息用 `get_private_messages()`。
 
 ```python
 sessions = await client.messages.list_sessions()
 for session in sessions:
-    print(session.uid, session.unread_count, session.last_time)
+    print(session.session_id, session.uid, session.unread_count, session.last_time)
 ```
 
-`open_private_session()` 和 `list_sessions()` 返回的预览消息如果缺少 `channel`，SDK 会填入会话 ID。预览、历史和引用原文中的图片可以在同一客户端内通过 [`file_key` 复用](media-service.md#复用图片)。
-
-!!! note "会话预览"
-    撤回后，`session.message` 仍可能保留原消息预览。要确认消息是否仍在会话中，请用 `get_private_messages()` 读取对应时间段的历史。
+撤回后，`session.message` 可能仍显示原文。确认撤回结果请查私信历史。
 
 ---
 
 ## `get_private_messages(channel, size=50, *, before_message_id="")`
 
-用 `PrivateSession.session_id` 读取私信历史，返回从新到旧排列的 `list[Message]`。`size` 必须是正整数。传入上一页最后一条消息的 ID 可继续读取更早的消息。省略 `before_message_id` 或传空字符串时从最新一页开始，只含空白字符的 ID 会抛出 `ValueError`。
+`channel` 传 `session_id`。返回按时间从新到旧排列的 `list[Message]`。`size` 为正整数。首次查询省略 `before_message_id`，翻页时传上一页最后一条消息的 ID。
 
 ```python
-sessions = await client.messages.list_sessions()
-if sessions:
-    channel = sessions[0].session_id
-    page = await client.messages.get_private_messages(channel, size=20)
-    if page:
-        older = await client.messages.get_private_messages(
-            channel, size=20, before_message_id=page[-1].message_id,
-        )
+session = await client.messages.open_private_session(target)
+page = await client.messages.get_private_messages(session.session_id, size=20)
+if page:
+    older = await client.messages.get_private_messages(
+        session.session_id, size=20, before_message_id=page[-1].message_id,
+    )
 ```
 
 ---
@@ -143,7 +138,7 @@ print(result.message_id)
 
     SDK 会直接发送文本消息。
 
-    `Image` 支持本地路径、bytes、base64、data URL 和文件对象。SDK 会先上传本地图片，再生成占位文本和附件。已有上传结果时，可用 `Image(file_key=...)` [复用图片](media-service.md#复用图片)。
+    `Image` 支持本地路径、bytes、Base64、data URL 和文件对象。已有图片可用 [`Image(file_key=...)` 复用](media-service.md#复用图片)。
 
 ---
 
@@ -352,14 +347,12 @@ if messages:
 
 === "说明"
 
-    频道历史和置顶消息缺少 `area` 或 `channel` 时，SDK 使用查询时传入的域和频道 ID。私信历史缺少 `channel` 时使用会话 ID。
-
-    频道历史、私信历史和置顶列表共用引用解析规则。`reference_message` 优先保留消息自带的原文，缺失时按 `reference_message_id` 从同一响应的 `referenceMessages` 中补上。服务端未返回原文时为 `None`。
+    频道历史、私信历史和置顶消息的 `reference_message` 是引用原文的字典。服务端未返回原文时为 `None`。
 
     ```python
     for message in messages:
-        if message.reference_message:
-            print("引用", message.reference_message.get("text", ""))
+        if message.reference_message is not None:
+            print("引用原文", message.reference_message)
         print(message.text)
     ```
 
@@ -375,7 +368,7 @@ if messages:
 
 ## `get_top_messages(area, channel)`
 
-读取频道当前置顶的消息，返回 `list[Message]`。没有置顶消息时返回空列表。
+返回频道当前置顶的消息 `list[Message]`。
 
 ```python
 for message in await client.messages.get_top_messages(area, channel):
@@ -392,7 +385,7 @@ for message in await client.messages.get_top_messages(area, channel):
 | `get_areas_mention_unread(areas)` | `dict[str, list[ChannelUnread]]` | 各域内未读的 @ 提醒，`has_read_time` 为上次阅读时间。 |
 | `get_system_message_unread_count()` | `int` | 当前账号的系统消息未读总数。 |
 
-`areas` 是域 ID 列表。只查一个域时传 `[area]`，直接传字符串会抛出 `TypeError`。传入空列表时返回 `{}`，不发请求。结果按域 ID 分组，每条 `ChannelUnread` 含频道 ID `channel` 和未读条数 `count`。数字形式的 ID 和阅读时间会转成字符串。
+`areas` 传域 ID 列表，单个域也写成 `[area]`。结果按域 ID 分组，每条 `ChannelUnread` 包含频道 ID `channel` 和未读条数 `count`。
 
 ```python
 unread = await client.messages.get_areas_unread([area])
@@ -449,9 +442,7 @@ await client.messages.top_message(
 
 ## Segment 发送建议
 
-本地图片会在发送时上传。用 [`Image(file_key=...)` 复用图片](media-service.md#复用图片)时，已有的上传结果可直接用于生成消息。
-
-发送本地图片时，SDK 会完成这些步骤。
+已上传的图片可以[直接复用](media-service.md#复用图片)。发送本地图片时，SDK 会自动完成这些步骤。
 
 1. 读取图片输入、宽高和文件大小。
 2. 上传图片数据。
@@ -778,22 +769,18 @@ print(result.ok)
 
 ---
 
-## `withdraw_channel_reaction(message_id, area, channel, emoji, anchor="")`
+## 撤回表情反应
 
-撤回本人对频道消息添加的表情反应。`anchor` 是消息作者 UID，可以省略。返回 `OperationResult`。
+撤回本人添加的表情，返回 `OperationResult`。
 
-```python
-result = await client.messages.withdraw_channel_reaction(message_id, area, channel, "👍")
-print(result.ok)
-```
-
-## `withdraw_private_reaction(message_id, channel, target, emoji, area="")`
-
-撤回本人对私信添加的表情反应。`channel` 是私信会话 ID，`target` 是对方 UID。返回 `OperationResult`。
+| 方法 | 参数 |
+| --- | --- |
+| `withdraw_channel_reaction(message_id, area, channel, emoji, anchor="")` | `anchor` 为消息作者 UID，可省略。 |
+| `withdraw_private_reaction(message_id, channel, target, emoji, area="")` | `channel` 为私信会话 ID，`target` 为对方 UID。 |
 
 ```python
-result = await client.messages.withdraw_private_reaction(message_id, session.session_id, session.uid, "👍")
-print(result.ok)
+await client.messages.withdraw_channel_reaction(message_id, area, channel, "👍")
+await client.messages.withdraw_private_reaction(private_id, session.session_id, session.uid, "👍")
 ```
 
 ## `send_voice_channel_interaction(area, channel, target, interaction_sticker_ids)`
