@@ -1744,6 +1744,44 @@ class OneBotTest(IsolatedAsyncioTestCase):
             await task
         self.bot.ws.start.assert_not_awaited()
 
+    async def test_cancel_during_error_handler_does_not_report_reconnect(self) -> None:
+        bot = self.bot
+        bot.config.warmup_self_identity = False
+        bot.ws.transport = AsyncMock(closed=False)
+        bot.ws.transport.recv.side_effect = ConnectionError("disconnected")
+        reporting = asyncio.Event()
+
+        @bot.on_error
+        async def report(ctx, error):
+            reporting.set()
+            await asyncio.Event().wait()
+
+        closed = AsyncMock()
+        bot.on_close(closed)
+        running = asyncio.create_task(bot.run())
+        await asyncio.wait_for(reporting.wait(), 2)
+        running.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await running
+        assert closed.await_args.args[1]["reconnecting"] is False
+        bot.ws.transport.connect.assert_awaited_once()
+
+    async def test_offline_handler_can_stop_gateway_reconnect(self) -> None:
+        bot = self.bot
+        bot.config.warmup_self_identity = False
+        bot.ws.transport = AsyncMock(closed=False)
+        bot.ws.transport.recv.side_effect = [json.dumps({"event": 1}), ConnectionError("disconnected")]
+        bot.on("offline")(lambda ctx, event: bot.ws.stop())
+        closed = AsyncMock()
+        bot.on_close(closed)
+        try:
+            await asyncio.wait_for(bot.run(), 2)
+            bot.ws.transport.connect.assert_awaited_once()
+            assert closed.await_args.args[1]["reconnecting"] is False
+        finally:
+            await bot.stop()
+
+
     async def test_gateway_only_stop_allows_slow_offline_webhook_action(self) -> None:
         async def webhook(request):
             if (await request.json())["status"]["good"]:

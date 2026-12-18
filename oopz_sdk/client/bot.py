@@ -232,6 +232,11 @@ class OopzBot:
         """Bot 正在停止服务。"""
         return self._stop_done is not None or self._run_error is not None
 
+    def _record_run_error(self, error: Exception | asyncio.CancelledError) -> None:
+        """保留本次运行的首个致命错误，停机期间拒绝新动作。"""
+        if self._run_task is not None and self._run_error is None:
+            self._run_error = error
+
     async def start(self):
         if self._run_task is not None or self._stop_done is not None:
             raise RuntimeError("OopzBot is already running")
@@ -243,7 +248,7 @@ class OopzBot:
         except BaseException as exc:
             if isinstance(exc, asyncio.CancelledError) and not self._run_task.done():
                 # 先标记停机，再取消网关，避免离线 Webhook 在清理期间执行新动作。
-                self._run_error = self._run_error or exc
+                self._record_run_error(exc)
                 self._run_task.cancel()
                 await asyncio.gather(self._run_task, return_exceptions=True)
             try:
@@ -289,7 +294,12 @@ class OopzBot:
         if not self._ready:
             return
         self._ready = False
-        await self.dispatcher.dispatch("offline", None, self._make_context())
+        try:
+            await self.dispatcher.dispatch("offline", None, self._make_context())
+        except OopzAuthError as exc:
+            self._record_run_error(exc)
+            await self._handle_error(exc)
+            raise
 
     async def stop(self) -> None:
         if self._stop_done is not None:
@@ -404,7 +414,9 @@ class OopzBot:
         except Exception as exc:
             logger.exception("Unhandled exception while processing websocket event: %s", exc)
             setattr(exc, "_oopz_error_dispatched", True)
-            await self._handle_error(exc)
+            # 消息回调内调用 stop() 时，离线回调的鉴权异常已经上报。
+            if exc is not self._run_error:
+                await self._handle_error(exc)
             raise
 
     async def _handle_error(self, error) -> None:
@@ -417,6 +429,9 @@ class OopzBot:
             logger.exception("处理鉴权错误时，on_error 回调鉴权失败")
 
     async def _handle_voice_auth_error(self, error: OopzAuthError) -> None:
+        if asyncio.current_task() is self._run_task:
+            # 网关回调内的换房错误由网关统一上报，避免取消正在执行的回调。
+            raise error
         if self._run_task is not None:
             self._run_error = error
         try:
@@ -432,19 +447,22 @@ class OopzBot:
                     logger.exception("处理语音鉴权错误时无法关闭连接")
 
     async def _handle_close(self, close_info: CloseInfo) -> None:
-        if self._run_task is not None and not close_info.reconnecting:
+        if not close_info.reconnecting:
             # 网关的致命异常会在 close 回调结束后才抛出。单独停止网关时保留其他服务。
             error = close_info.error if self.ws._is_running else self.ws._refresh_fatal_error
-            self._run_error = self._run_error or error
-        await self._mark_offline()
-        payload = {
-            "code": close_info.code,
-            "reason": close_info.reason,
-            "error": close_info.error,
-            "reconnecting": close_info.reconnecting,
-        }
-        ctx = self._make_context(event=payload)
-        await self.dispatcher.dispatch("close", payload, ctx)
+            if error is not None:
+                self._record_run_error(error)
+        try:
+            await self._mark_offline()
+        finally:
+            payload = {
+                "code": close_info.code,
+                "reason": close_info.reason,
+                "error": close_info.error,
+                "reconnecting": close_info.reconnecting and self.ws._is_running and not self.is_stopping(),
+            }
+            ctx = self._make_context(event=payload)
+            await self.dispatcher.dispatch("close", payload, ctx)
 
     async def _handle_reconnect(self) -> None:
         ctx = self._make_context()

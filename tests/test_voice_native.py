@@ -515,6 +515,51 @@ def test_play_end_during_download_and_failed_publish(monkeypatch) -> None:
     run_in_room(monkeypatch, scenario)
 
 
+@needs_network
+@pytest.mark.parametrize("delay", ["decode", "broadcast"])
+def test_previous_track_finishes_before_decode_failure(monkeypatch, delay) -> None:
+    async def scenario(room: Room) -> None:
+        bot = voice_bot(room.backend)
+        ended = asyncio.Queue()
+        bot.on_voice_play_end(lambda ctx, event: ended.put_nowait(event.duration))
+        original_open = AudioPlayer.open
+        decoding, release = threading.Event(), threading.Event()
+
+        async def slow_open(source):
+            decoding.set()
+            await wait_until(release.is_set)
+            return await original_open(source)
+
+        async def broadcast():
+            await wait_until(release.is_set)
+            return True
+
+        try:
+            await bot.voice.join(area="a", channel="c", rtc_uid=1234)
+            if delay == "decode":
+                assert (await bot.voice.play_bytes(tone(0.7)))["ok"]
+                monkeypatch.setattr(AudioPlayer, "open", slow_open)
+                switch = asyncio.create_task(bot.voice.play_bytes(b"invalid audio"))
+                await wait_until(decoding.is_set)
+                await wait_until(lambda: room.gateway.sent("unpublish"), timeout=4)
+                release.set()
+                assert not (await switch)["ok"]
+            else:
+                monkeypatch.setattr(room.backend, "_broadcast_state", broadcast)
+                playing = asyncio.create_task(bot.voice.play_bytes(tone(0.7)))
+                await wait_until(lambda: room.gateway.sent("unpublish"), timeout=4)
+                assert not (await bot.voice.play_bytes(b"invalid audio"))["ok"]
+                release.set()
+                assert (await playing)["ok"]
+            assert await asyncio.wait_for(ended.get(), 2) == pytest.approx(0.7, abs=0.05)
+            assert len(room.gateway.sent("publish")) == 1
+        finally:
+            release.set()
+            await bot.stop()
+
+    run_in_room(monkeypatch, scenario)
+
+
 @pytest.mark.parametrize("action", ["leave", "switch_room", "disconnect"])
 def test_play_end_handler_stays_in_its_room(action) -> None:
     async def main():
@@ -554,7 +599,7 @@ def test_play_end_handler_stays_in_its_room(action) -> None:
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("action", ["cancel", "disconnect"])
+@pytest.mark.parametrize("action", ["cancel", "disconnect", "command"])
 def test_voice_example_stops_queue(monkeypatch, tmp_path, action) -> None:
     from examples import voice_join_and_play
 
@@ -565,6 +610,16 @@ def test_voice_example_stops_queue(monkeypatch, tmp_path, action) -> None:
 
         async def gateway():
             await bot.dispatcher.dispatch("ready", None, bot._make_context())
+            if action == "command":
+                for channel in ("elsewhere", "text"):
+                    data = {
+                        "area": "a", "channel": channel, "person": bot.config.person_uid,
+                        "text": "加入语音", "messageId": channel,
+                    }
+                    await bot._handle_ws_message(json.dumps({"event": 9, "body": {"data": data}}))
+                    if channel == "elsewhere":
+                        await asyncio.sleep(0)
+                        bot.channels.enter_channel.assert_not_awaited()
             await stopped.wait()
 
         async def play_file(*args, **kwargs):
@@ -578,16 +633,22 @@ def test_voice_example_stops_queue(monkeypatch, tmp_path, action) -> None:
         bot.ws.send_subscribe_area_events = AsyncMock()
         bot.ws.start = gateway
         bot.ws.stop = AsyncMock(side_effect=stopped.set)
+
+        async def config_from_env(*, ignore_self_messages):
+            bot.config.ignore_self_messages = ignore_self_messages
+            return bot.config
+
         monkeypatch.setenv("OOPZ_AREA_ID", "a")
+        monkeypatch.setenv("OOPZ_CHANNEL_ID", "text")
         monkeypatch.setenv("OOPZ_VOICE_CHANNEL_ID", "c")
         monkeypatch.setattr(voice_join_and_play, "OopzBot", lambda config: bot)
-        monkeypatch.setattr(OopzConfig, "from_env_async", AsyncMock(return_value=bot.config))
+        monkeypatch.setattr(OopzConfig, "from_env_async", config_from_env)
         track = tmp_path / "first.wav"
         track.write_bytes(tone(0.1))
         bot.voice.backend.get_state.return_value = "joined"
-        task = asyncio.create_task(voice_join_and_play.main([str(track)] * 3))
+        task = asyncio.create_task(voice_join_and_play.main([str(track)] * 3, on_command=action == "command"))
         await asyncio.wait_for(playing.wait(), 2)
-        if action == "cancel":
+        if action in ("cancel", "command"):
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 2)
@@ -662,7 +723,8 @@ def test_pending_download_cannot_restart_playback(monkeypatch, tmp_path, action)
 @pytest.mark.parametrize("switch", ["success", "decode_error", "publish_error", "cancel"])
 def test_late_play_result_keeps_duration_of_last_published_track(switch) -> None:
     async def main():
-        backend = AsyncMock()
+        backend = AsyncMock(spec=NativeVoiceTransport)
+        backend.last_finished = None
         bot = voice_bot(backend)
         published, release = asyncio.Event(), asyncio.Event()
         ended = asyncio.Queue()
@@ -747,7 +809,8 @@ def test_failed_publish_during_previous_track_broadcast(monkeypatch) -> None:
 
 
 @needs_network
-def test_cancel_during_broadcast_keeps_published_track_duration(monkeypatch) -> None:
+@pytest.mark.parametrize("finish", ["neither", "first", "second"])
+def test_cancel_during_broadcast_keeps_published_track_duration(monkeypatch, finish) -> None:
     async def scenario(room: Room) -> None:
         bot = voice_bot(room.backend)
         ended = asyncio.Queue()
@@ -760,17 +823,77 @@ def test_cancel_during_broadcast_keeps_published_track_duration(monkeypatch) -> 
 
         try:
             await bot.voice.join(area="a", channel="c", rtc_uid=1234)
-            assert (await bot.voice.play_bytes(tone(5)))["ok"]
+            assert (await bot.voice.play_bytes(tone(0.7 if finish == "first" else 5)))["ok"]
+            if finish == "first":
+                original_open = AudioPlayer.open
+                old = room.backend._player
+
+                async def open_after_end(source):
+                    await old.finished.wait()
+                    return await original_open(source)
+
+                monkeypatch.setattr(AudioPlayer, "open", open_after_end)
             monkeypatch.setattr(room.backend, "_broadcast_state", broadcast)
             switch = asyncio.create_task(bot.voice.play_bytes(tone(1.2)))
             await wait_until(broadcasting.is_set)
+            if finish == "second":
+                await wait_until(lambda: room.backend._player is None, timeout=4)
             switch.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await switch
-            assert await bot.voice.get_state() == "playing"
+            assert await bot.voice.get_state() == ("joined" if finish == "second" else "playing")
             assert await asyncio.wait_for(ended.get(), 4) == pytest.approx(1.2, abs=0.05)
             assert ended.empty()
         finally:
+            await bot.stop()
+
+    run_in_room(monkeypatch, scenario)
+
+
+@needs_network
+def test_short_track_finishes_between_polls_before_broadcast_cancel(monkeypatch) -> None:
+    async def scenario(room: Room) -> None:
+        bot = voice_bot(room.backend)
+        ended = asyncio.Queue()
+        bot.on_voice_play_end(lambda ctx, event: ended.put_nowait(event.duration))
+        poll = asyncio.Event()
+        get_state = room.backend.get_state
+        decoding = threading.Event()
+
+        async def next_poll():
+            await poll.wait()
+            return await get_state()
+
+        async def broadcast():
+            await asyncio.Event().wait()
+
+        async def decode(source):
+            decoding.set()
+            await asyncio.Event().wait()
+
+        try:
+            await bot.voice.join(area="a", channel="c", rtc_uid=1234)
+            monkeypatch.setattr(room.backend, "get_state", next_poll)
+            monkeypatch.setattr(room.backend, "_broadcast_state", broadcast)
+            playing = asyncio.create_task(bot.voice.play_bytes(tone(0.08)))
+            await wait_until(lambda: room.gateway.sent("unpublish"), timeout=4)
+            poll.set()
+            playing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await playing
+            assert await asyncio.wait_for(ended.get(), 2) == pytest.approx(0.08, abs=0.01)
+
+            # 取消下一首解码不能重复通知已经上报的短音轨。
+            monkeypatch.setattr(AudioPlayer, "open", decode)
+            following = asyncio.create_task(bot.voice.play_bytes(tone(0.5)))
+            await wait_until(decoding.is_set)
+            following.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await following
+            await asyncio.sleep(0.3)
+            assert ended.empty()
+        finally:
+            poll.set()
             await bot.stop()
 
     run_in_room(monkeypatch, scenario)
@@ -1259,6 +1382,82 @@ def test_failed_switch_only_disconnects_when_the_gateway_reports_a_departure(dep
     asyncio.run(main())
 
 
+@pytest.mark.parametrize("stage", ["connect", "identity"])
+def test_failed_connection_after_room_switch_notifies_original_queue(stage) -> None:
+    async def main():
+        backend = AsyncMock()
+        bot = voice_bot(backend)
+        lost = []
+        bot.on_voice_disconnected(lambda ctx, event: lost.append(event))
+
+        async def enter(**kwargs):
+            body = {
+                "area": "a", "channel": "new", "fromArea": "a", "fromChannel": "old",
+                "persons": [bot.config.person_uid],
+            }
+            await bot._handle_ws_message(json.dumps({"event": 20, "body": body}))
+            return ChannelSign(roomId="new", supplierSign="token")
+
+        try:
+            await bot.voice.join(area="a", channel="old", rtc_uid=1234)
+            bot.channels.enter_channel.side_effect = enter
+            backend.join.return_value = stage != "connect"
+            backend.send_identity.return_value = stage != "identity"
+            with pytest.raises(RuntimeError, match="failed to join|identity bridge"):
+                await bot.voice.join(area="a", channel="new", rtc_uid=1234)
+            assert lost == [VoiceDisconnectedEvent(area="a", channel="old")]
+            bot.channels.leave_voice_channel.assert_awaited_once_with(
+                area="a", channel="new", target=bot.config.person_uid,
+            )
+            assert bot.voice.current_sign is None and not bot.voice._room_tasks
+        finally:
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("source", ["background", "ready"])
+def test_disconnect_auth_error_during_failed_switch_stops_bot(source) -> None:
+    async def main():
+        bot = voice_bot(AsyncMock())
+        bot.config.warmup_self_identity = False
+        ready = asyncio.Event()
+        error = OopzAuthError("login expired", status_code=401)
+        errors = []
+
+        async def switch():
+            await bot.voice.join(area="a", channel="old", rtc_uid=1234)
+            bot.voice.backend.join.return_value = False
+            await bot.voice.join(area="a", channel="new", rtc_uid=1234)
+
+        async def receive():
+            if not ready.is_set():
+                ready.set()
+                return json.dumps({"event": 1, "body": {}})
+            await asyncio.Event().wait()
+
+        bot.ws.transport = AsyncMock(closed=False)
+        bot.ws.transport.recv.side_effect = receive
+        bot.on_error(lambda ctx, exc: errors.append(exc))
+        bot.on_voice_disconnected(AsyncMock(side_effect=error))
+        if source == "ready":
+            bot.on_ready(lambda ctx: switch())
+        running = asyncio.create_task(bot.run())
+        await asyncio.wait_for(ready.wait(), 2)
+        if source == "background":
+            with pytest.raises(RuntimeError, match="failed to join"):
+                await switch()
+        with pytest.raises(OopzAuthError) as raised:
+            await asyncio.wait_for(running, 2)
+        assert raised.value is error
+        assert errors == [error]
+        assert bot.ws.transport.recv.await_count == (1 if source == "ready" else 2)
+        assert not bot.voice._room_tasks and not bot.is_stopping()
+        bot.voice.backend.close.assert_awaited_once()
+
+    asyncio.run(main())
+
+
 def test_voice_removal_cancels_join_before_forwarding() -> None:
     async def main():
         bot = voice_bot(AsyncMock())
@@ -1571,6 +1770,48 @@ def test_leave_cancellation_survives_backend_failure() -> None:
             with pytest.raises(asyncio.CancelledError):
                 await task
             bot.channels.leave_voice_channel.assert_awaited_once()
+        finally:
+            release.set()
+            await bot.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("replacements", [1, 2])
+def test_browser_file_replacement_invalidates_pending_page_audio(monkeypatch, tmp_path, replacements) -> None:
+    async def main():
+        backend = AsyncMock()
+        bot = voice_bot(backend)
+        bot.config.voice_backend = "browser"
+        track = tmp_path / "next.wav"
+        track.write_bytes(tone(0.1))
+        requested = asyncio.Event()
+        reading, release = threading.Event(), threading.Event()
+
+        async def play(url):
+            requested.set()
+            await asyncio.Event().wait()
+
+        def read_file(path):
+            reading.set()
+            assert release.wait(5)
+            return b"next"
+
+        monkeypatch.setattr(type(track), "read_bytes", read_file)
+        backend.play_url.side_effect = play
+        try:
+            await bot.voice.join(area="a", channel="c", rtc_uid=1234)
+            first = asyncio.create_task(bot.voice.play_url("https://example.test/first"))
+            await asyncio.wait_for(requested.wait(), 2)
+            files = [asyncio.create_task(bot.voice.play_file(str(track))) for _ in range(replacements)]
+            await wait_until(reading.is_set, timeout=2)
+            for old in [first, *files[:-1]]:
+                assert await old == {"ok": False, "error": "superseded"}
+            files[-1].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await files[-1]
+            backend.stop_audio.assert_awaited_once()
+            backend.play_bytes.assert_not_awaited()
         finally:
             release.set()
             await bot.stop()

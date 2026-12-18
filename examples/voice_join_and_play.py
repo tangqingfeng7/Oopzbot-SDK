@@ -6,17 +6,27 @@ from oopz_sdk import OopzBot, OopzConfig
 from oopz_sdk.models import VoiceDisconnectedEvent, VoicePlayEndEvent
 
 
-async def main(sources: list[str]) -> None:
+async def main(sources: list[str], *, on_command: bool = False) -> None:
     area = os.environ["OOPZ_AREA_ID"]
     channel = os.environ["OOPZ_VOICE_CHANNEL_ID"]
-    bot = OopzBot(await OopzConfig.from_env_async())
-    ready = asyncio.Event()
+    bot = OopzBot(await OopzConfig.from_env_async(ignore_self_messages=not on_command))
+    start_playing = asyncio.Event()
     events: asyncio.Queue[VoicePlayEndEvent | VoiceDisconnectedEvent] = asyncio.Queue()
 
     @bot.on_ready
     async def on_ready(ctx):
         await bot.ws.send_subscribe_area_events([area])
-        ready.set()
+        if not on_command:
+            start_playing.set()
+
+    if on_command:
+        command_channel = os.environ["OOPZ_CHANNEL_ID"]
+
+        @bot.on_message
+        async def on_message(message, ctx):
+            # 网关依次处理消息和入房通知，回调只唤醒播放队列。
+            if message.area == area and message.channel == command_channel and message.text.strip() == "加入语音":
+                start_playing.set()
 
     @bot.on_voice_play_end
     @bot.on_voice_disconnected
@@ -24,7 +34,7 @@ async def main(sources: list[str]) -> None:
         events.put_nowait(event)
 
     async def play_queue():
-        await ready.wait()
+        await start_playing.wait()
         try:
             await asyncio.wait_for(bot.voice.join(area=area, channel=channel), timeout=30)
         except asyncio.TimeoutError:
@@ -64,7 +74,9 @@ async def main(sources: list[str]) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="加入语音频道并顺序播放音频，按 Ctrl+C 停止并退房")
     parser.add_argument("sources", nargs="+", help="本地音频路径或音频 URL")
+    parser.add_argument("--on-command", action="store_true", help="等指定文字频道收到「加入语音」后开始播放")
+    args = parser.parse_args()
     try:
-        asyncio.run(main(parser.parse_args().sources))
+        asyncio.run(main(args.sources, on_command=args.on_command))
     except KeyboardInterrupt:
         pass

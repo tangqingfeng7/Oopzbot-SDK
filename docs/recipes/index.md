@@ -24,5 +24,6 @@
 | `python examples/upload_private_image.py` | 读取当前目录的 `demo.png`，向 `OOPZ_TARGET_UID` 指定的用户发送图片私信。 |
 | `python examples/message_queries.py` | 用 `OOPZ_AREA_ID` 和 `OOPZ_CHANNEL_ID` 查询历史、置顶、私信会话和未读数。 |
 | `python examples/voice_join_and_play.py song1.mp3 song2.mp3` | 用 `OOPZ_AREA_ID` 和 `OOPZ_VOICE_CHANNEL_ID` 加入语音频道，顺序播放后退房。 |
+| `python examples/voice_join_and_play.py --on-command song.mp3` | 另设 `OOPZ_CHANNEL_ID`，在指定文字频道收到「加入语音」后由[独立播放任务](../reference/voice-service.md#从消息命令入房)入房。 |
 | `python examples/onebot_send_image.py 12345678 "cover art.png"` | 通过 v11 发送本地图片。把群号换成 `get_group_list` 返回的 `group_id`。 |
 | `python examples/onebot_v12_recall.py` | 按 [NoneBot 接入说明](../adapters/onebot/v12.md#用-nonebot-接收撤回通知)安装依赖后运行，打印提及机器人的频道消息正文和 ID，以及频道、私信撤回通知。 |

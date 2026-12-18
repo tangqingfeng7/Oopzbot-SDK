@@ -5,7 +5,7 @@ import logging
 import mimetypes
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Coroutine
+from typing import Any, Coroutine, cast
 
 from oopz_sdk import models
 from oopz_sdk.exceptions import OopzApiError, OopzAuthError, OopzConnectionError
@@ -32,7 +32,7 @@ def create_voice_backend(config) -> NativeVoiceTransport | BrowserVoiceTransport
 
 
 class _PendingPlay:
-    # 后续切歌取消时，后端快照已经确认了当前音轨，迟到的广播只返回调用结果。
+    # 后续切歌取消时，已确认的音轨不再等待旧广播。
     observed = False
 
 
@@ -52,8 +52,10 @@ class Voice(BaseService):
         self._confirmed_entry: tuple[str, str] | None = None
         self._departed: tuple[str, str] | None = None
         self._preparing: asyncio.Task | None = None
+        self._page_pending = False
         self._room_tasks: set[asyncio.Task] = set()
         self._playing_duration: float | None = None
+        self._reported_finish: tuple[int, float] | None = None
         self._pending_plays: list[_PendingPlay] = []
 
     @property
@@ -84,6 +86,7 @@ class Voice(BaseService):
             # 清理期间可能又入房或退房，即使新任务已经结束也不能恢复旧请求。
             if generation != self._join_generation:
                 raise OopzConnectionError("left voice channel during join")
+        previous = (self._current_area, self._current_channel) if self._current_sign is not None else None
         joining = self._joining = asyncio.create_task(
             self._join(area, channel, from_area, from_channel, rtc_uid)
         )
@@ -98,12 +101,12 @@ class Voice(BaseService):
             self._joining = None
             self._entering = None
             try:
-                if self._departed:
-                    # 入房请求失败，原频道的连接也已断开。
-                    await self._disconnect(*self._departed)
-                elif self._confirmed_entry or (self._current_channel and self._current_sign is None):
-                    # Oopz 确认入房后，连接失败或调用方取消都要退出频道。
-                    await self._leave_room()
+                if self._departed or self._confirmed_entry or (self._current_channel and self._current_sign is None):
+                    # 签名返回后本地已切到新频道，连接失败时仍需通知原频道的播放队列。
+                    await self._disconnect(self._departed or previous)
+            except OopzAuthError as auth_error:
+                # 后台换房失败时，断线回调的鉴权错误也要交给 Bot 处理。
+                await self._bot._handle_voice_auth_error(auth_error)
             except Exception:
                 logger.warning("leave after failed Voice.join", exc_info=True)
             raise
@@ -269,15 +272,16 @@ class Voice(BaseService):
             return
         elif self._current_sign is None:
             self._cancel_join()
-        await self._disconnect(area, channel)
-
-    async def _disconnect(self, area: str, channel: str) -> None:
         # Oopz 已将本账号移出频道，Agora 的连接可能仍在推流。
         self._departed = (area, channel)
+        await self._disconnect(self._departed)
+
+    async def _disconnect(self, room: tuple[str, str] | None) -> None:
         try:
             await self._leave_room()
         finally:
-            await self._notify_disconnected(area, channel)
+            if room is not None:
+                await self._notify_disconnected(*room)
 
     async def _notify_disconnected(self, area: str, channel: str) -> None:
         # 等旧回调退出时可能已经重新入房，旧连接的通知不能打断新连接。
@@ -293,11 +297,14 @@ class Voice(BaseService):
 
     def _cancel_preparation(self) -> None:
         if self._preparing is not None:
-            self._preparing.cancel()
+            if not self._preparing.cancel():
+                # 播放请求已完成，读取下一首时保留正在播放的音轨。
+                self._page_pending = False
             self._preparing = None
 
     def _reset_playback(self) -> None:
         self._cancel_preparation()
+        self._page_pending = False
         self._pending_plays.clear()
         self._playing_duration = None
 
@@ -314,6 +321,8 @@ class Voice(BaseService):
         # 原生下载和浏览器读文件、绑定身份期间都可能停播或换房。
         self._cancel_preparation()
         pending = self._preparing = asyncio.create_task(request)
+        if in_browser:
+            self._page_pending = True
         try:
             await asyncio.gather(pending, return_exceptions=True)
             if self._preparing is not pending:
@@ -321,12 +330,13 @@ class Voice(BaseService):
             result = pending.result()
         except asyncio.CancelledError:
             # 取消等待不会终止网页里已经发起的播放。换歌后由新请求接管。
-            if in_browser and self._preparing is pending:
+            if self._page_pending and self._preparing is pending:
                 await self.backend.stop_audio()
             raise
         finally:
             if self._preparing is pending:
                 self._preparing = None
+                self._page_pending = False
         if isinstance(result, dict):
             return result
         data, mime_type = result
@@ -339,11 +349,15 @@ class Voice(BaseService):
         if not path.is_file():
             raise FileNotFoundError(file_path)
         if self._config.voice_backend == "browser":
-            # 读取下一首时，取消读取不应停止网页里正在播放的音轨。
-            def read_file() -> tuple[bytes, str]:
-                return path.read_bytes(), mime_type or mimetypes.guess_type(file_path)[0] or "audio/mpeg"
+            async def read_file() -> tuple[bytes, str]:
+                # 连续切歌时，由实际开始读文件的请求中止网页里尚未加载完的音轨。
+                if self._page_pending:
+                    await self.backend.stop_audio()
+                    self._page_pending = False
+                data = await asyncio.to_thread(path.read_bytes)
+                return data, mime_type or mimetypes.guess_type(file_path)[0] or "audio/mpeg"
 
-            return await self._prepare_play(asyncio.to_thread(read_file))
+            return await self._prepare_play(read_file())
         return await self._play(self.backend.play_file(file_path, mime_type=mime_type))
 
     async def play_bytes(self, data: bytes, *, mime_type: str = "audio/mpeg") -> dict[str, Any]:
@@ -366,20 +380,26 @@ class Voice(BaseService):
                 result = {"ok": False, "error": "superseded"}
             elif pending.observed:
                 self._pending_plays.remove(pending)
+            elif result is not None and result["ok"]:
+                del self._pending_plays[:self._pending_plays.index(pending) + 1]
+                self._playing_duration = result["duration"]
             else:
                 index = self._pending_plays.index(pending)
-                published = result is not None and result["ok"]
-                status = None if published else await self.backend.get_status()
-                if status is None or status["state"] == "joined":
-                    # 旧音轨已被移除，迟到的播放结果不能恢复它的结束通知。
-                    del self._pending_plays[:index + 1]
-                    self._playing_duration = result["duration"] if published else None
-                else:
-                    self._pending_plays.pop(index)
-                    if result is None and status["hasTrack"]:
+                self._pending_plays.pop(index)
+                backend = cast(NativeVoiceTransport, self.backend)
+                status = await backend.get_status()
+                finished = backend.last_finished
+                if not status["hasTrack"] and finished is None:
+                    # 主动撤下旧音轨后，迟到的广播不能恢复它的播完通知。
+                    del self._pending_plays[:index]
+                    self._playing_duration = None
+                elif result is None:
+                    if finished is None:
                         self._playing_duration = status["duration"]
-                        for earlier in self._pending_plays[:index]:
-                            earlier.observed = True
+                    elif finished != self._reported_finish:
+                        _, self._playing_duration = finished
+                    for earlier in self._pending_plays[:index]:
+                        earlier.observed = True
         return result
 
     async def _notify_play_end(self, event: models.VoicePlayEndEvent) -> None:
@@ -396,11 +416,12 @@ class Voice(BaseService):
             _play_end_task.reset(token)
 
     async def _watch_native(self, area: str, channel: str) -> None:
+        backend = cast(NativeVoiceTransport, self.backend)
         try:
             # get_state 只读内存。重连期间保留原播放状态，连接终止后才回到 idle。
             while True:
                 await asyncio.sleep(0.2)
-                state = await self.backend.get_state()
+                state = await backend.get_state()
                 if state == "idle":
                     # 同账号可能已在另一台设备接管语音，不能再按 UID 踢出。
                     if self._entering:
@@ -415,6 +436,7 @@ class Voice(BaseService):
                     ended = models.VoicePlayEndEvent(
                         area=area, channel=channel, duration=self._playing_duration,
                     )
+                    self._reported_finish = backend.last_finished
                     self._playing_duration = None
                     # 回调可能正在下载下一首，仍需及时检测 Agora 断开。
                     task = asyncio.create_task(self._notify_play_end(ended))
