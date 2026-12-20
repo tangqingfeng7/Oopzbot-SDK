@@ -769,6 +769,7 @@ def test_late_play_result_keeps_duration_of_last_published_track(switch) -> None
                 assert bot.voice._playing_duration is None
                 assert not bot.voice._pending_plays
             else:
+                backend.last_finished = (2, 20) if switch == "success" else (1, 10)
                 assert await asyncio.wait_for(ended.get(), 2) == (20 if switch == "success" else 10)
         finally:
             await bot.stop()
@@ -2084,6 +2085,29 @@ def test_voice_auth_error_during_startup_prevents_gateway_connection() -> None:
         assert raised.value is error
         bot.ws.start.assert_not_awaited()
         bot.voice.backend.close.assert_awaited_once()
+
+    asyncio.run(main())
+
+
+def test_disconnect_during_player_cleanup_does_not_report_play_end() -> None:
+    async def main():
+        backend = AsyncMock(spec=NativeVoiceTransport)
+        backend.play_bytes.return_value = {"ok": True, "duration": 15}
+        backend.last_finished = None
+        # 断线时先移除播放器，等解码器关闭后才清空入房信息。
+        backend.get_state.side_effect = ["joined", "idle"]
+        bot = voice_bot(backend)
+        ended = AsyncMock()
+        disconnected = asyncio.Event()
+        bot.on_voice_play_end(ended)
+        bot.on_voice_disconnected(lambda ctx, event: disconnected.set())
+        try:
+            await bot.voice.join(area="a", channel="c", rtc_uid=1234)
+            assert (await bot.voice.play_bytes(b"track"))["ok"]
+            await asyncio.wait_for(disconnected.wait(), 2)
+            ended.assert_not_awaited()
+        finally:
+            await bot.stop()
 
     asyncio.run(main())
 

@@ -530,12 +530,14 @@ class Voice(BaseService):
                     await self._notify_disconnected()
                     return
                 if state == "joined" and self._playing_duration is not None:
-                    if any(not play.observed for play in self._pending_plays):
+                    # 断线清理播放器时也会短暂回到 joined，只有自然播完才有结束记录。
+                    finished = backend.last_finished
+                    if finished is None or any(not play.observed for play in self._pending_plays):
                         continue
                     ended = models.VoicePlayEndEvent(
                         area=area, channel=channel, duration=self._playing_duration,
                     )
-                    self._reported_finish = backend.last_finished
+                    self._reported_finish = finished
                     self._playing_duration = None
                     # 回调可能正在下载下一首，仍需及时检测 Agora 断开。
                     task = asyncio.create_task(self._notify_play_end(ended))
