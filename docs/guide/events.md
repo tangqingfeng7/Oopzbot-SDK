@@ -109,6 +109,9 @@ async def on_role_change(ctx, event):
 | `56`            | `message.private.edit` | `MessageEvent`              | 私信消息编辑      |
 | `57`            | `message.edit`         | `MessageEvent`              | 频道消息编辑      |
 | `64`            | `channel.create`       | `ChannelCreateEvent`        | 创建频道        |
+| `83`            | `talk_room.enter`      | `TalkRoomPresenceEvent`     | 进入语音厅或重连 |
+| `84`            | `talk_room.leave`      | `TalkRoomPresenceEvent`     | 退出语音厅 |
+| `86`            | `talk_room.message`    | `TalkRoomMessageEvent`      | 语音厅公屏消息 |
 | `103`           | `article.audit`        | `ArticleStatusEvent`        | 自己的帖子审核结果 |
 | `104`           | `article.interaction`  | `ArticleInteractionEvent`   | 帖子或评论收到点赞、评论、回复或艾特 |
 | `105`           | `article.status`       | `ArticleStatusEvent`        | 帖子状态变化 |

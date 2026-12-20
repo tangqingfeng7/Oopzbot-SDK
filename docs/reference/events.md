@@ -230,6 +230,22 @@ async def on_interaction(ctx, event):
         print(event.actor_uid, event.comment_content)
 ```
 
+## `TalkRoomPresenceEvent`
+
+`talk_room.enter`（83）和 `talk_room.leave`（84）使用 `handler(ctx, event)` 回调。示例见[监听语音厅进退事件](../recipes/talk-room.md)。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `room_id` / `uid` | `str` | 语音厅 ID 和进退厅用户 ID。 |
+| `method` | `str` | 进厅时 `NORMAL` 表示正常进入，`RECONNECT` 表示重连。退厅时通常为空。 |
+| `timestamp` | `int` | 网关原始时间戳，退厅时可能为 `0`。 |
+| `role_id` / `wealth_level` | `int` | 厅内角色 ID 和财富等级。 |
+| `followee` / `follow_type` | `str` | 跟随对象和跟随类型。 |
+
+## `TalkRoomMessageEvent`
+
+`talk_room.message`（86）的回调签名是 `handler(ctx, event)`。用 `event.room_id` 和 `event.sender` 读取语音厅和发送人 ID。`event.msg_type` 为 `CHAT` 时，`event.content` 是公屏文字。其余字段有 `timestamp`、`role_id`、`wealth_level`。默认忽略本人发送的公屏消息，可用 `config.ignore_self_messages` 调整。
+
 ## `VoiceChannelPresenceEvent`
 
 用于：`voice.enter`（20，进入语音频道）、`voice.leave`（19，离开语音频道）。

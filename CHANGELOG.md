@@ -11,6 +11,7 @@
 
 ### Bot 和语音
 
+- 新增 `bot.talk_rooms`，支持进退娱乐派对语音厅、重连后重新订阅和收发公屏文字。原来的 `event_83`、`event_84`、`event_86` 分别改用 `talk_room.enter`、`talk_room.leave`、`talk_room.message`。进厅事件的 `method` 可区分正常进入和重连。
 - 网关就绪和离线时分别触发 `ready` 和 `offline`。`bot.is_ready()` 与 OneBot 的 `get_status` 同步反映连接状态。
 - `bot.ws.stop()` 停收网关消息后保留 REST、语音和适配器，方便处理完已收到的命令再调用 `bot.stop()`。启动失败或取消后可重新启动，重复启动会报错。
 - 原生语音自然播完会触发 `voice.play_end`。连接终止或收到本账号被移出频道的通知时触发 `voice.disconnected`。播放队列示例支持用 `--on-command` 等待「加入语音」指令。

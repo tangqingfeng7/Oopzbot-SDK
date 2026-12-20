@@ -358,6 +358,31 @@ class VoicePlayEndEvent(BaseModel):
     duration: float
 
 
+class TalkRoomPresenceEvent(Event):
+    """语音厅进退事件。进厅时 method 可区分正常进入和重连。"""
+
+    room_id: str = Field(alias="roomId")
+    uid: str
+    timestamp: int = 0
+    role_id: int = Field(default=0, alias="roleId")
+    method: str = ""
+    wealth_level: int = Field(default=0, alias="wealthLevel")
+    followee: str = ""
+    follow_type: str = Field(default="", alias="followType")
+
+
+class TalkRoomMessageEvent(Event):
+    """语音厅公屏消息。"""
+
+    room_id: str = Field(alias="roomId")
+    sender: str
+    msg_type: str = Field(default="", alias="msgType")
+    content: str = ""
+    timestamp: int = 0
+    role_id: int = Field(default=0, alias="roleId")
+    wealth_level: int = Field(default=0, alias="wealthLevel")
+
+
 class VoiceChannelPresenceEvent(Event):
     model_config = ConfigDict(coerce_numbers_to_str=True)
 

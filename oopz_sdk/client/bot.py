@@ -12,12 +12,13 @@ from oopz_sdk.events.dispatcher import EventDispatcher
 from oopz_sdk.events.parser import EventParser
 from oopz_sdk.events.registry import EventRegistry
 from oopz_sdk.models.event import VoiceChannelPresenceEvent
+from oopz_sdk.services.talk_room import TalkRoom
 from oopz_sdk.state.cache import CacheStore
 
 from .rest import OopzRESTClient
 from .ws import CloseInfo, OopzWSClient
 from ..exceptions import OopzAuthError
-from ..models import MessageEvent
+from ..models import MessageEvent, TalkRoomMessageEvent
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,7 @@ class OopzBot:
         self.members = self.person
         self.moderation = self.rest.moderation
         self.general = self.rest.general
+        self.talk_rooms = TalkRoom(self, config, self.rest.transport, self.rest.signer, self.cache)
         self.voice: voice_service.Voice = voice_service.Voice(
             self,
             config,
@@ -109,7 +111,7 @@ class OopzBot:
         self.ws = OopzWSClient(
             config=config,
             on_message=self._handle_ws_message,
-            on_open=self._subscribe_joined_area_events_on_startup,
+            on_open=self._handle_open,
             on_error=self._handle_error,
             on_close=self._handle_close,
             on_reconnect=self._handle_reconnect,
@@ -315,7 +317,7 @@ class OopzBot:
             return
         self._stop_done = asyncio.Event()
         # 在消息回调中停机时，网关要等回调返回后才会发出 close。
-        steps = [self._mark_offline, self.ws.stop, self.voice.close]
+        steps = [self._mark_offline, self.ws.stop, self.talk_rooms.leave, self.voice.close]
         for server in reversed(self._started_adapter_servers):
             stop = getattr(server, "stop", None)
             if stop is not None:
@@ -393,6 +395,10 @@ class OopzBot:
     # -------------------------
     # WS 回调入口
     # -------------------------
+    async def _handle_open(self) -> None:
+        await self.talk_rooms._on_open()
+        await self._subscribe_joined_area_events_on_startup()
+
     async def _handle_ws_message(self, raw: str) -> None:
         try:
             event = self.parser.parse(raw)
@@ -412,6 +418,9 @@ class OopzBot:
             if isinstance(event, MessageEvent):
                 self.media.remember_images(event.message)
                 if self.config.ignore_self_messages and event.message.sender_id == self.config.person_uid:
+                    return
+            elif isinstance(event, TalkRoomMessageEvent):
+                if self.config.ignore_self_messages and event.sender == self.config.person_uid:
                     return
 
             await self._emit_adapter_event(event)
@@ -454,6 +463,7 @@ class OopzBot:
                 self._cancel_run_task(self._run_task)
 
     async def _handle_close(self, close_info: CloseInfo) -> None:
+        self.talk_rooms._on_close()
         if not close_info.reconnecting:
             # 网关的致命异常会在 close 回调结束后才抛出。单独停止网关时保留其他服务。
             error = close_info.error if self.ws._is_running else self.ws._refresh_fatal_error
@@ -514,7 +524,8 @@ class OopzBot:
         if not getattr(self.config, "warmup_self_identity", True):
             return
         try:
-            await self.person.get_self_detail(force=True)
+            # 启动前进厅时已为获取 pid 读取过个人资料。
+            await self.person.get_self_detail(force=self.talk_rooms.room_id is None)
         except asyncio.CancelledError:
             # stop() 关闭 REST 连接也会中断正在进行的资料请求。
             if self._stop_done is None:

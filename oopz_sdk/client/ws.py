@@ -14,6 +14,7 @@ from oopz_sdk.config.constants import (
     EVENT_AUTH_RESULT,
     EVENT_HEARTBEAT,
     EVENT_SUBSCRIBE_AREA_EVENTS,
+    EVENT_SUBSCRIBE_TALK_ROOM_EVENTS,
 )
 from oopz_sdk.exceptions import OopzAuthError
 from oopz_sdk.transport.ws import WebSocketClosedError, WebSocketTransport
@@ -521,3 +522,21 @@ class OopzWSClient:
             }
         )
         self._subscribed_areas.update(clean_areas)
+
+    async def send_subscribe_talk_room_events(
+        self, room_ids: list[str], *, subscribe: bool = True
+    ) -> None:
+        """在当前连接上订阅语音厅事件，传 subscribe=False 取消。"""
+        body = {
+            "roomIds": room_ids,
+            "type": 1 if subscribe else 0,
+            "uid": self.config.person_uid,
+        }
+        packet = {
+            "time": str(int(time.time() * 1000)),
+            "body": json.dumps(body, ensure_ascii=False),
+            "event": EVENT_SUBSCRIBE_TALK_ROOM_EVENTS,
+        }
+        await self.transport.send_json(packet)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("发送语音厅订阅 %s", json.dumps(packet, ensure_ascii=False))

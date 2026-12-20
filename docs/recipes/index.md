@@ -9,6 +9,7 @@
 | 发送图片 | [发送图片](send-image.md) |
 | 查询历史、置顶和未读数 | [消息查询示例](../guide/messaging.md#查询消息) |
 | 连续播放多首音频 | [原生语音播放队列](../reference/voice-service.md#播放结束事件) |
+| 监听娱乐派对语音厅 | [监听语音厅进退事件](talk-room.md) |
 | 通过 OneBot 发图或接收撤回通知 | [v11 发图](../adapters/onebot/v11.md#cq-码和消息段支持) · [v12 撤回通知](../adapters/onebot/v12.md#用-nonebot-接收撤回通知) |
 | 撤回消息 | [撤回消息](recall-message.md) |
 | 查询已加入域和频道 ID | [列出 area 和 channel](list-areas-and-channels.md) |
