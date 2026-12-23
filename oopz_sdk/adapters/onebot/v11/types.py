@@ -3,65 +3,17 @@ from __future__ import annotations
 import random
 import sqlite3
 import time
+from contextlib import closing
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
-from oopz_sdk.utils.payload import coerce_bool
+from typing import Any
+
+from ..utils import ActionResponse, failed, ok, require_int, require_str
+from ..utils import parse_oopz_timestamp as timestamp_seconds
 
 JsonDict = dict[str, Any]
-ActionResponse = dict[str, Any]
 
-
-def ok(data: Any = None, *, echo: Any = None) -> ActionResponse:
-    resp: ActionResponse = {
-        "status": "ok",
-        "retcode": 0,
-        "data": data,
-        "message": "",
-    }
-    if echo is not None:
-        resp["echo"] = echo
-    return resp
-
-
-def failed(retcode: int, message: str, *, echo: Any = None) -> ActionResponse:
-    resp: ActionResponse = {
-        "status": "failed",
-        "retcode": retcode,
-        "data": None,
-        "message": message,
-    }
-    if echo is not None:
-        resp["echo"] = echo
-    return resp
-
-
-def require_str(data: Mapping[str, Any], key: str) -> str:
-    value = str(data.get(key) or "")
-    if not value:
-        raise ValueError(f"{key} is required")
-    return value
-
-
-def require_int(data: Mapping[str, Any], key: str) -> int:
-    value = data.get(key)
-    if value is None or value == "":
-        raise ValueError(f"{key} is required")
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{key} must be an integer") from None
-
-
-def parse_bool(value: Any, *, default: bool = False) -> bool:
-    return coerce_bool(value, default=default)
-
-
-def require_bool(data: Mapping[str, Any], key: str) -> bool:
-    value = data.get(key)
-    if value is None:
-        raise ValueError(f"{key} is required")
-    return parse_bool(value)
 
 @dataclass(slots=True, frozen=True)
 class OneBotId:
@@ -87,21 +39,53 @@ class IdStore:
     - resolveId(number) 反查原始 source。
     """
 
-    def __init__(self, db_path: str | Path | None = None) -> None:
+    def __init__(
+        self, db_path: str | Path | None = None, *, person_uid: str = "", self_id: str = "",
+    ) -> None:
         if db_path is None:
-            base = Path.cwd() / ".oopz_sdk"
-            base.mkdir(parents=True, exist_ok=True)
-            db_path = base / "onebot_v11_id_map.sqlite3"
+            db_path = Path.cwd() / ".oopz_sdk" / "onebot_v11_id_map.sqlite3"
 
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        self._bind_account(person_uid, self_id or person_uid)
+
+    def _bind_account(self, person_uid: str, account: str) -> None:
+        self.person_uid = person_uid
+        self.account = account
+        self.login_id = self.create_id(make_self_source(account)).number if account else 0
+        self.member_id = self.create_id(make_user_source(person_uid)).number if person_uid else 0
+
+    def for_account(self, person_uid: str, self_id: str) -> IdStore:
+        """按事件指定的账号解析本人和提及，共用映射表，保留原账号绑定。"""
+        account = self_id or person_uid
+        if self.person_uid == person_uid and self.account == account:
+            return self
+        ids = copy(self)
+        ids._bind_account(person_uid, account)
+        return ids
+
+    def user_id(self, uid: str) -> int:
+        """缺失的用户用 0 表示，当前账号使用登录号。"""
+        if not uid:
+            return 0
+        if uid == self.person_uid:
+            return self.login_id
+        return self.create_id(make_user_source(uid)).number
+
+    def message_id(self, *, area: str, channel: str, message_id: str, private: bool) -> int:
+        """私信按机器人和会话定位，频道消息按域和频道定位。"""
+        source = make_message_source(
+            area="" if private else area, channel=channel,
+            target=self.account if private else "", message_id=message_id,
+        )
+        return self.create_id(source).number
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db_path)
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS onebot_v11_id_map (
@@ -110,12 +94,6 @@ class IdStore:
                     source TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_onebot_v11_id_map_number
-                ON onebot_v11_id_map(number)
                 """
             )
 
@@ -127,7 +105,7 @@ class IdStore:
         if not source:
             raise ValueError("raw_id is required")
 
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT string, number, source
@@ -160,7 +138,7 @@ class IdStore:
         except (TypeError, ValueError):
             raise ValueError(f"invalid onebot v11 numeric id: {number!r}") from None
 
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             row = conn.execute(
                 """
                 SELECT string, number, source
@@ -203,10 +181,9 @@ def make_user_source(uid: str) -> str:
 
 
 def parse_user_source(source: str) -> str:
-    prefix = "user:"
-    if source.startswith(prefix):
-        return source.removeprefix(prefix)
-    return source
+    if source.startswith(("self:", "group:", "message:")):
+        raise ValueError(f"invalid user source: {source!r}")
+    return source.removeprefix("user:")
 
 
 def make_self_source(uid: str) -> str:
@@ -245,31 +222,16 @@ def parse_message_source(source: str) -> tuple[str, str, str, str]:
     if not source.startswith(prefix):
         raise ValueError(f"invalid message source: {source!r}")
 
-    rest = source.removeprefix(prefix)
-    parts = rest.split(":", 3)
-    if len(parts) != 4:
+    parts = source.removeprefix(prefix).split(":", 2)
+    if len(parts) != 3:
         raise ValueError(f"invalid message source: {source!r}")
-    area, channel, target, message_id = parts
-    if not message_id:
+    area, channel, tail = parts
+    # 私信的账号标识可以含冒号，原始消息 ID 位于末尾。
+    target, sep, message_id = tail.partition(":") if area else tail.rpartition(":")
+    if not sep or not message_id:
         raise ValueError(f"invalid message source: {source!r}")
     return area, channel, target, message_id
 
 
 def parse_oopz_timestamp(value: str | int | float | None) -> int:
-    if value is None:
-        return int(time.time())
-
-    text = str(value).strip()
-    if not text:
-        return int(time.time())
-
-    try:
-        num = int(text)
-    except ValueError:
-        return int(time.time())
-
-    if num > 10_000_000_000_000:
-        return int(num / 1_000_000)
-    if num > 10_000_000_000:
-        return int(num / 1_000)
-    return int(num)
+    return int(timestamp_seconds(value))

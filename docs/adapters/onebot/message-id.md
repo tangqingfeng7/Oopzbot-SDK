@@ -22,7 +22,7 @@ target/channel + message_id
 message_id
 ```
 
-并且两者使用的id的格式也有所不同所以。adapter 需要维护一张表，把 OneBot 的 `message_id` 还原成 Oopz 所需上下文。
+适配器通过消息映射表，从 OneBot 的 `message_id` 找回原消息 ID 和对应的频道或私信会话。
 
 ## v11：数字 ID 映射
 
@@ -32,11 +32,7 @@ v11 使用 `IdStore` 维护数字 ID。
 Oopz string source -> OneBot int32-like number
 ```
 
-默认数据库：
-
-```text
-.oopz_sdk/onebot_v11.sqlite3
-```
+v11 适配器默认使用 `.oopz_sdk/onebot_v11.sqlite3`。用 `adapter.ids` 可复用已有映射。单独创建 `IdStore()` 时，默认文件为 `.oopz_sdk/onebot_v11_id_map.sqlite3`。要与适配器共用映射，传入相同的 `db_path`、`person_uid` 和 `self_id`。
 
 ### 生成逻辑
 
@@ -46,7 +42,7 @@ Oopz string source -> OneBot int32-like number
 ids.createId(123456).number  # 123456
 ```
 
-如果传入的是来自oopz的字符串 source：
+对于字符串标识，适配器按以下顺序分配数字 ID。
 
 1. 先查 SQLite 是否已有映射；
 2. 如果已有，返回旧数字；
@@ -56,10 +52,14 @@ ids.createId(123456).number  # 123456
 
 | source 类型 | 构造函数                                                     | 用途                  |
 |-----------|----------------------------------------------------------|---------------------|
-| self      | `make_self_source(uid)`                                  | 当前 bot 的 `self_id`。 |
-| user      | `make_user_source(uid)`                                  | v11 `user_id`。      |
-| group     | `make_group_source(area, channel)`                       | v11 `group_id`。     |
-| message   | `make_message_source(area, channel, target, message_id)` | v11 `message_id`。   |
+| self      | `make_self_source(account)`                              | 当前机器人的数字登录号。自定义标识优先，默认使用 Oopz UID。 |
+| user      | `make_user_source(uid)`                                  | 其他成员的 v11 `user_id`。当前账号使用 `self_id`。 |
+| group     | `make_group_source(area=area, channel=channel)` | v11 `group_id`。 |
+| message   | `make_message_source(area=area, channel=channel, target=target, message_id=message_id)` | v11 `message_id`。 |
+
+`adapter.ids.login_id` 是当前登录号。`adapter.ids.user_id(uid)` 把成员 UID 转成数字，本人 UID 对应登录号。修改 `self_id` 后，旧频道消息中对本人的提及仍能识别。
+
+直接调用 `to_v11_event()` 时，`self_id` 填映射前的账号标识，如 `adapter.self_oopz_id`。
 
 ## Oopz 与 OneBot 模型差异
 
@@ -71,7 +71,7 @@ OneBot v11 是单层 `group_id`，Oopz 是 `area/channel` 双层结构。当前�
 Oopz area + channel -> OneBot v11 group_id
 ```
 
-因此 v11 的 `group_id` 更接近“area 下的某个 Oopz 频道”，而不是单纯的 Oopz area。
+每个 `group_id` 都对应一个域内的具体频道。
 
 ### v12 guild/channel 与 Oopz area/channel
 
@@ -123,35 +123,26 @@ detail_type | oopz_message_id | area | channel | target | user_id
 
 ## 映射生命周期
 
-消息映射会在这些场景保存：
+适配器收到消息或发送成功后，将会话和消息内容保存到 `MessageStore`。收到编辑事件后更新原记录。
 
-- adapter 收到 Oopz 消息事件；
-- adapter 收到 Oopz 撤回事件；
-- adapter 通过 OneBot action 发送消息成功。
+发送私信后，可用同一个 OneBot `message_id` 关联发送结果、消息回显和撤回通知。只有撤回通知时，无法还原原文。
 
-可以调用维护 action 清理旧映射：
+事件时间统一为 Unix 秒，v11 取整数，v12 保留小数。
 
-=== "v11"
+### 清理消息记录
 
-    ```json
-    {
-      "action": "cleanup_message_mapping",
-      "params": {
-        "older_than_seconds": 604800
-      }
-    }
-    ```
+`cleanup_message_mapping` 只清理当前协议的消息记录。`older_than_seconds` 为非负整数，单位为秒，默认保留最近 7 天。
 
-=== "v12"
+```json
+{
+  "action": "cleanup_message_mapping",
+  "params": {"older_than_seconds": 604800}
+}
+```
 
-    ```json
-    {
-      "action": "cleanup_message_mapping",
-      "params": {
-        "older_than_seconds": 604800
-      }
-    }
-    ```
+**传 `0` 或 `"0"` 会清空当前协议的消息记录**，旧消息可能无法查询、引用或撤回。清理不会撤回平台消息，也不会删除 v11 数字 ID 映射。
+
+两版共用数据库时，使用 `adapter.store` 或指定 `MessageStore(path, version=11)`、`MessageStore(path, version=12)`。直接使用 `MessageStore(path)` 会查询和清理整张消息表。
 
 ## 不要混用 v11 / v12 ID
 
@@ -159,9 +150,6 @@ v11 和 v12 可以同时启用，但它们不是同一套协议 ID。
 
 | 来源                      | 可用于                                      |
 |-------------------------|------------------------------------------|
-| v11 事件的数字 `message_id`  | v11 `delete_msg`、v11 `get_msg`。          |
+| v11 事件的数字 `message_id`  | v11 `delete_msg`、`get_msg`、`reply` 段的 `id`。 |
 | v12 事件的字符串 `message_id` | v12 `delete_message`、v12 `reply`。        |
-| Oopz 原始 `messageId`     | Oopz SDK 原生 API；OneBot fallback 需要补充上下文。 |
-
-!!! danger "不要把 v12 message_id 传给 v11"
-v12 返回的 `oopz:...` 是字符串，v11 期望数字。直接混用会导致参数校验失败或找不到映射。
+| Oopz 原始 `messageId`     | Oopz SDK 原生 API。通过 OneBot 撤回频道消息时可补充域和频道 ID，引用时使用对应协议的消息 ID。 |

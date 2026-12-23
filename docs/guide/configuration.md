@@ -148,6 +148,18 @@ SDK 不会在请求失败时自动探测或轮换备用网关。`base_url` 会�
 
 ## 请求配置 `RequestConfig`
 
+用 `request_config` 设置请求超时，用 `rate_limit` 设置请求间隔。单位均为秒。
+
+```python
+from oopz_sdk import OopzConfig
+from oopz_sdk.config.settings import RateLimitConfig, RequestConfig
+
+config = OopzConfig.from_env(
+    request_config=RequestConfig(timeout=(10, 30)),
+    rate_limit=RateLimitConfig(interval=0.2),
+)
+```
+
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
 | `timeout`      | `(10, 30)` | 连接超时和读取超时。                                  |
@@ -225,4 +237,16 @@ config = OopzConfig(
 
 ## OneBot 配置
 
-详见 [OneBot 适配](../adapters/index.md)。
+创建 Bot 前，传入 `onebot_v11` 或 `onebot_v12`。两个版本默认都关闭，也可以同时启用。
+
+```python
+from oopz_sdk import OneBotV11Config, OneBotV12Config, OopzBot, OopzConfig
+
+config = OopzConfig.from_env(
+    onebot_v11=OneBotV11Config(enabled=True, port=6700),
+    onebot_v12=OneBotV12Config(enabled=True, port=6727),
+)
+bot = OopzBot(config)
+```
+
+服务随 Bot 启停。只在进程内调用适配器时，设置对应版本的 `auto_start_server=False`。连接地址和示例见 [OneBot 适配](../adapters/onebot/index.md)。

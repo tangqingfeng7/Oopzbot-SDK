@@ -4,18 +4,12 @@
 
 ```python
 import asyncio
-import os
 
 from oopz_sdk import OopzConfig, OopzRESTClient
 
 
 async def main() -> None:
-    config = OopzConfig(
-        device_id=os.environ["OOPZ_DEVICE_ID"],
-        person_uid=os.environ["OOPZ_PERSON_UID"],
-        jwt_token=os.environ["OOPZ_JWT_TOKEN"],
-        private_key=os.environ["OOPZ_PRIVATE_KEY"],
-    )
+    config = await OopzConfig.from_env_async()
 
     async with OopzRESTClient(config) as client:
         areas = await client.areas.get_joined_areas()
@@ -51,13 +45,5 @@ async def handle_message(message: Message, ctx: EventContext):
     print("channel:", message.channel)
 
 
-
-async def main() -> None:
-    try:
-        await bot.run()
-    finally:
-        await bot.stop()
-
-
-asyncio.run(main())
+asyncio.run(bot.run())
 ```

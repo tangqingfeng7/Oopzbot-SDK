@@ -15,6 +15,7 @@ import base64
 import json
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -192,6 +193,60 @@ def test_ws_start_rejects_duplicate_run() -> None:
 
     with pytest.raises(RuntimeError, match="already running"):
         _run(client.start())
+
+
+def test_cancel_ws_during_backoff_stops_refresh_and_allows_restart() -> None:
+    from oopz_sdk.client.ws import OopzWSClient
+
+    async def main():
+        config = _config(3600)
+        client = OopzWSClient(config, auth_manager=AuthManager(config, relogin=AsyncMock()))
+        closed = asyncio.Event()
+        client.transport = AsyncMock(closed=False)
+        client.transport.connect.side_effect = [OSError("offline"), None]
+        client.transport.close.side_effect = closed.set
+        running = asyncio.create_task(client.start())
+        await asyncio.wait_for(closed.wait(), 2)
+        refresh = client._refresh_task
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert refresh.done()
+        client.on_open = client.stop
+        await asyncio.wait_for(client.start(), 2)
+        assert client.transport.connect.await_count == 2
+
+    asyncio.run(main())
+
+
+def test_heartbeat_send_failure_reconnects_a_waiting_receiver() -> None:
+    from oopz_sdk.client.ws import OopzWSClient
+    from oopz_sdk.transport.ws import WebSocketClosedError
+
+    async def main():
+        config = _config(3600)
+        config.heartbeat.interval = config.heartbeat.reconnect_interval = 0
+        client = OopzWSClient(config)
+        closed = asyncio.Event()
+
+        async def recv():
+            await closed.wait()
+            raise WebSocketClosedError(code=1006, reason="connection lost")
+
+        async def opened():
+            if client.transport.connect.await_count == 2:
+                await client.stop()
+
+        client.transport = AsyncMock(closed=False)
+        client.transport.recv.side_effect = recv
+        client.transport.close.side_effect = closed.set
+        client.send_heartbeat = AsyncMock(side_effect=OSError("write failed"))
+        client.on_open = opened
+        await asyncio.wait_for(client.start(), 2)
+        client.send_heartbeat.assert_awaited_once()
+        assert client.transport.connect.await_count == 2
+
+    asyncio.run(main())
 
 
 def test_refresh_returns_false_when_cannot_refresh() -> None:

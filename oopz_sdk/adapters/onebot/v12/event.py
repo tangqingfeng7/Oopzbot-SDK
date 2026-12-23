@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from uuid import uuid4
 
 from oopz_sdk.config.constants import EVENT_PRIVATE_MESSAGE_DELETE
-from oopz_sdk.models.event import Event, MessageDeleteEvent, MessageEvent, ChannelCreateEvent, ChannelDeleteEvent, \
-    HeartbeatEvent
+from oopz_sdk.models.event import Event, MessageDeleteEvent, MessageEvent, ChannelCreateEvent, ChannelDeleteEvent
+from oopz_sdk.models.message import Message
 
-from .message import to_onebot_message
+from ..utils import private_recipient
+from .message import alt_message, to_onebot_message
 from .types import JsonDict, MessageRecord, MessageStore, OneBotSelf, make_ob_message_id, parse_oopz_timestamp
 
 
@@ -16,156 +18,115 @@ def to_onebot_event(
     *,
     self_info: OneBotSelf,
     store: MessageStore,
+    person_uid: str = "",
 ) -> JsonDict:
     """
     Oopz Event -> OneBot v12 Event。
     """
-    # 消息事件
-    if isinstance(event, MessageEvent):
-        return _message_event(event, self_info=self_info, store=store)
-
-    if isinstance(event, MessageDeleteEvent):
-        return _message_delete_event(event, self_info=self_info, store=store)
-
+    if isinstance(event, (MessageEvent, MessageDeleteEvent)):
+        return _message_event(event, self_info=self_info, store=store, person_uid=person_uid or self_info["user_id"])
     if isinstance(event, ChannelCreateEvent):
         return _create_channel_event(event, self_info=self_info)
-
     if isinstance(event, ChannelDeleteEvent):
         return _delete_channel_event(event, self_info=self_info)
-
     if isinstance(event, Event):
         return _generic_event(event, self_info=self_info)
-
     return _unknown_event(event, self_info=self_info)
 
 
 def _message_event(
-    event: MessageEvent,
+    event: MessageEvent | MessageDeleteEvent,
     *,
     self_info: OneBotSelf,
     store: MessageStore,
+    person_uid: str,
 ) -> JsonDict:
-    msg = event.message
-    if msg is None:
-        raise ValueError("MessageEvent.message is required")
+    if isinstance(event, MessageEvent):
+        msg = event.message
+        private = event.is_private
+        author = msg.sender_id
+        timestamp = parse_oopz_timestamp(msg.timestamp)
+    else:
+        msg = event
+        private = event.event_type == EVENT_PRIVATE_MESSAGE_DELETE
+        author = event.person
+        timestamp = time.time()
 
-    detail_type = "private" if event.is_private else "channel"
+    # 原消息、编辑和撤回共用同一套定位信息，只在上报时替换本人的 UID。
+    detail_type = "private" if private else "channel"
+    area = "" if private else msg.area
+    author = author or store.get_author(msg.message_id, detail_type, area, msg.channel)
 
-    ob_message_id = make_ob_message_id(
-        oopz_message_id=msg.message_id,
-        detail_type=detail_type,
-        area=msg.area,
-        channel=msg.channel,
-        target=msg.target,
-        user_id=msg.sender_id,
-    )
-
-    store.save(
-        MessageRecord(
-            ob_message_id=ob_message_id,
-            oopz_message_id=msg.message_id,
-            detail_type=detail_type,
-            area=msg.area,
-            channel=msg.channel,
-            target=msg.target,
-            user_id=msg.sender_id,
-            created_at=parse_oopz_timestamp(msg.timestamp),
-            raw=event.raw,
+    def message_id(original: str, uid: str) -> str:
+        return make_ob_message_id(
+            oopz_message_id=original, detail_type=detail_type, area=area, channel=msg.channel,
+            target=self_info["user_id"] if private else "", user_id=uid,
         )
-    )
 
+    ob_message_id = message_id(msg.message_id, author)
+    self_alias = {person_uid: self_info["user_id"]}
     payload: JsonDict = {
         "id": _event_id(event),
         "self": self_info,
-        "time": parse_oopz_timestamp(msg.timestamp),
-        "type": "message",
-        "detail_type": detail_type,
+        "time": timestamp,
         "sub_type": "",
         "message_id": ob_message_id,
-        "message": to_onebot_message(msg),
-        "alt_message": msg.plain_text or msg.text or msg.content,
-        "user_id": msg.sender_id,
+        "user_id": self_alias.get(author, author),
         "original_message_id": msg.message_id,
         "original_event_name": event.event_name,
         "original_event_type": event.event_type,
     }
+    if not private:
+        payload.update(guild_id=area, channel_id=msg.channel)
 
-    if detail_type == "channel":
-        payload["guild_id"] = msg.area
-        payload["channel_id"] = msg.channel
+    if isinstance(event, MessageDeleteEvent):
+        extra = {
+            "oopz_channel_id": event.channel,
+            "oopz_user_id": author,
+            "oopz_message_id": event.message_id,
+        }
+        if private:
+            extra["oopz_target_id"] = private_recipient(store, ob_message_id, author, person_uid)
+        else:
+            extra["oopz_area_id"] = area
+            payload["operator_id"] = ""  # Oopz 只提供原作者。
+        payload.update(type="notice", detail_type=f"{detail_type}_message_delete", extra=extra)
+        return payload
 
+    target = ""
+    if private:
+        target = event.message.target or private_recipient(store, ob_message_id, author, person_uid)
+    store.save(MessageRecord(
+        ob_message_id=ob_message_id, oopz_message_id=msg.message_id, detail_type=detail_type,
+        area=area, channel=msg.channel, target=target, user_id=author, created_at=timestamp, raw=event.raw,
+    ))
+    segments = to_onebot_message(event.message, self_alias=self_alias)
+    if ref_id := msg.reference_message_id:
+        ref = Message.from_api(msg.reference_message) if msg.reference_message else None
+        ref_author = (ref and ref.sender_id) or store.get_author(ref_id, detail_type, area, msg.channel)
+        # 作者参与生成消息 ID，只在能确定作者时建立引用。
+        if ref_author:
+            reference = message_id(ref_id, ref_author)
+            original = store.get(reference)
+            if ref is not None:
+                if original is None:
+                    original = store.save(MessageRecord(
+                        ob_message_id=reference, oopz_message_id=ref_id, detail_type=detail_type,
+                        area=area, channel=msg.channel, user_id=ref_author,
+                        target=ref.target or (person_uid if private and ref_author != person_uid else ""),
+                        created_at=parse_oopz_timestamp(ref.timestamp), raw=msg.reference_message,
+                    ))
+                elif private and not original.target and ref.target:
+                    # 本人回显可能没有收件人。只补齐收件人，保留已收到的编辑。
+                    original.target = ref.target
+                    store.save(original)
+            if original:
+                segments.insert(0, {"type": "reply", "data": {
+                    "message_id": reference, "user_id": self_alias.get(ref_author, ref_author),
+                }})
+    payload.update(type="message", detail_type=detail_type, message=segments, alt_message=alt_message(segments))
     return payload
 
-
-def _message_delete_event(
-    event: MessageDeleteEvent,
-    *,
-    self_info: OneBotSelf,
-    store: MessageStore,
-) -> JsonDict:
-
-    if event.event_type == EVENT_PRIVATE_MESSAGE_DELETE:
-        # 私信撤回事件不带 target。对方撤回时接收者是当前账号，
-        # 需要与消息事件使用同样的参数，两边的 message_id 才会一致。
-        self_id = self_info["user_id"]
-        target = event.person if event.person == self_id else self_id
-        ob_message_id = make_ob_message_id(
-            oopz_message_id=event.message_id,
-            detail_type="private",
-            channel=event.channel,
-            target=target,
-            user_id=event.person,
-        )
-
-        return {
-            "id": _event_id(event),
-            "self": self_info,
-            "time": time.time(),
-            "type": "notice",
-            "detail_type": "message_delete",
-            "sub_type": "private",
-            "message_id": ob_message_id,
-            "original_message_id": event.message_id,
-            "user_id": event.person,
-            "original_event_name": event.event_name,
-            "original_event_type": event.event_type,
-            "extra": {
-                "oopz_user_id": event.person,
-                "oopz_target_id": event.person,
-                "oopz_message_id": event.message_id,
-                "oopz_channel_id": event.channel,
-            },
-        }
-
-    ob_message_id = make_ob_message_id(
-        oopz_message_id=event.message_id,
-        detail_type="channel",
-        area=event.area,
-        channel=event.channel,
-        user_id=event.person,
-    )
-
-    return {
-        "id": _event_id(event),
-        "self": self_info,
-        "time": time.time(),
-        "type": "notice",
-        "detail_type": "message_delete",
-        "sub_type": "",
-        "message_id": ob_message_id,
-        "original_message_id": event.message_id,
-        "user_id": event.person,
-        "guild_id": event.area,
-        "channel_id": event.channel,
-        "original_event_name": event.event_name,
-        "original_event_type": event.event_type,
-        "extra": {
-            "oopz_area_id": event.area,
-            "oopz_channel_id": event.channel,
-            "oopz_user_id": event.person,
-            "oopz_message_id": event.message_id,
-        },
-    }
 
 def _create_channel_event(
     event: ChannelCreateEvent,
@@ -192,10 +153,11 @@ def _create_channel_event(
         "type": "notice",
         "detail_type": "channel_create",
         "sub_type": "",
+        "operator_id": "",
         "guild_id": event.area,
         "channel_id": event.channel,
         "channel_name": event.name,
-        "channel_type": event.channel_type or event.type,
+        "channel_type": event.channel_type,
         # event.group_id 在 Oopz 侧是一个频道分组的概念，OneBot 侧没有对应概念，所以重命名为category
         "channel_category_id": event.group_id,
         "is_temp": event.is_temp,
@@ -238,12 +200,14 @@ def _delete_channel_event(
         "type": "notice",
         "detail_type": "channel_delete",
         "sub_type": "",
+        "operator_id": "",
         "guild_id": event.area,
         "channel_id": event.channel,
         "ack_id": event.ack_id,
         "original_event_name": event.event_name,
         "original_event_type": event.event_type
     }
+
 
 def _generic_event(event: Event, *, self_info: OneBotSelf) -> JsonDict:
     return {
@@ -261,7 +225,7 @@ def _generic_event(event: Event, *, self_info: OneBotSelf) -> JsonDict:
 
 def _unknown_event(payload: Any, *, self_info: OneBotSelf) -> JsonDict:
     return {
-        "id": f"oopz.event.{time.time_ns()}",
+        "id": f"oopz.event.{uuid4().hex}",
         "self": self_info,
         "time": time.time(),
         "type": "meta",
@@ -271,16 +235,9 @@ def _unknown_event(payload: Any, *, self_info: OneBotSelf) -> JsonDict:
     }
 
 
-def _event_id(event: Any) -> str:
-    raw = getattr(event, "raw", None)
-    if isinstance(raw, dict):
-        for key in ("eventId", "event_id", "ackId", "id"):
-            value = raw.get(key)
-            if value:
-                return f"oopz.event.{value}"
-
-    msg = getattr(event, "message", None)
-    if msg is not None and getattr(msg, "message_id", "") != "":
-        return f"oopz.event.message.{msg.message_id}"
-
-    return f"oopz.event.{time.time_ns()}"
+def _event_id(event: Event) -> str:
+    for key in ("eventId", "event_id", "ackId", "id"):
+        if value := event.raw.get(key):
+            return f"oopz.event.{value}"
+    # 同一条消息可以多次编辑，每次上报都要有独立的事件 ID。
+    return f"oopz.event.{uuid4().hex}"

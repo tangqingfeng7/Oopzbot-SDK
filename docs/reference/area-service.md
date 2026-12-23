@@ -4,7 +4,7 @@
 
 ---
 
-## `get_area_members(area, offset_start=0, offset_end=49)`
+## `get_area_members(area, offset_start=0, offset_end=49, *, force=False)`
 
 获取域成员分页，带短期缓存。
 
@@ -28,6 +28,7 @@ for member in page.members:
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
     | `offset_start` | `int` | 否 | `0` | 分页起始位置。 |
     | `offset_end` | `int` | 否 | `49` | 分页结束位置。 |
+    | `force` | `bool` | 否 | `False` | 设为 `True` 时跳过缓存读取，成功后更新缓存。 |
 
 === "返回值"
 
@@ -63,15 +64,15 @@ for member in page.members:
 
     | 配置 | 默认值 | 说明 |
     | --- | --- | --- |
-    | `config.area_members_page_cache_ttl` | `15.0` | 域成员缓存有效期，单位为秒。 |
+    | `config.area_members_page_cache_ttl` | `10.0` | 域成员缓存有效期，单位为秒。 |
     | `config.area_members_page_cache_max_entries` | `200` | 最大缓存条目数；小于等于 `0` 表示关闭缓存。 |
 
 ---
 
 
-## `get_all_area_members(area, page_size=100, max_pages=None, force=False)`
+## `get_all_area_members(area, *, page_size=100, max_pages=None, force=False)`
 
-获取所有域中的成员，带短期缓存。
+分页获取指定域的成员，共用成员分页缓存。
 
 ```python
 members = await bot.areas.get_all_area_members(
@@ -88,8 +89,8 @@ for member in members:
     | --- | --- | --- | --- | --- |
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
     | `page_size` | `int` | 否 | `100` | 每次请求域成员的数量 |
-    | `max_pages` | `int | None` | 否 | None | 最大请求的次数 |
-    | `force` | `bool` | 否 | 是否强制重新获取并更新缓存 |
+    | `max_pages` | `int \| None` | 否 | `None` | 最多请求的页数。 |
+    | `force` | `bool` | 否 | `False` | 是否强制重新获取并更新缓存。 |
 
 
 === "返回值"
@@ -252,6 +253,18 @@ print(info.home_page_channel_id)
 
 ---
 
+## `edit_area_name(area, name)`
+
+将域 `area` 改名为 `name`，两者均为非空字符串。返回 `OperationResult`。
+
+```python
+result = await client.areas.edit_area_name(area, "活动交流区")
+if not result.ok:
+    print(result.message)
+```
+
+---
+
 ## `enter_area(area, recover=False)`
 
 进入指定域。
@@ -274,15 +287,7 @@ print(result)
 
 === "返回值"
 
-    返回：`dict`。
-
-    当前代码中该方法会直接返回接口原始数据：
-
-    ```python
-    return data if isinstance(data, dict) else {}
-    ```
-
-    因为这个接口的使用方式还未完全确定
+    返回 `OperationResult`。用 `result.ok` 判断是否成功，用 `result.message` 读取接口返回的说明。
 
 
 ---
@@ -367,12 +372,12 @@ for group in groups:
     | `name` | `str` | `""` | 频道名称。 |
     | `number` | `int` | `0` |  |
     | `secret` | `bool` | `False` | 是否为私密频道。 |
-    | `settings` | `ChannelSettings` | `ChannelSettings()` | 频道设置。 |
+    | `settings` | `ChannelInfoSettings` | `ChannelInfoSettings()` | 频道设置。 |
     | `system` | `bool` | `False` | 是否为系统频道。 |
     | `tag` | `str` | `""` | 频道标签。 |
     | `channel_type` | `str` | `""` | 频道类型。 |
 
-    `ChannelSettings` 字段：
+    `ChannelInfoSettings` 字段：
 
     | 字段 | 类型 | 默认值 | 说明 |
     | --- | --- | --- | --- |
@@ -383,6 +388,10 @@ for group in groups:
     | `text_control_enabled` | `bool` | `False` | 是否启用文本权限控制。 |
     | `text_gap_second` | `int` | `0` | 文本消息间隔秒数。 |
     | `text_roles` | `list[int]` | `[]` | 可发送文本的身份组列表。 |
+    | `article_control_enabled` | `bool` | `False` | 是否限制发帖权限。 |
+    | `article_roles` | `list[int]` | `[]` | 可发帖的身份组列表。 |
+    | `article_gap_second` | `int` | `0` | 发帖间隔秒数。 |
+    | `comment_gap_second` | `int` | `0` | 评论间隔秒数。 |
     | `voice_control_enabled` | `bool` | `False` | 是否启用语音权限控制。 |
     | `voice_delay` | `str` | `""` | 语音延迟配置。 |
     | `voice_quality` | `str` | `""` | 语音质量配置。 |
@@ -483,7 +492,7 @@ for role in roles:
 
 ---
 
-## `edit_user_role(target_uid, role_id, area, add=True)`
+## `edit_user_role(area, target_uid, role_id, add=True)`
 
 添加或移除目标用户身份组。
 
@@ -547,7 +556,7 @@ print(result.ok)
 
 ---
 
-## `get_user_area_nicknames(area, uids, force=False)`
+## `get_user_area_nicknames(area, uids, *, force=False)`
 
 批量获取一组用户在指定域内的昵称（域内备注名）。
 
@@ -566,7 +575,7 @@ for uid, nickname in nicknames.items():
     | 参数 | 类型 | 必填 | 说明 |
     | --- | --- | --- | --- |
     | `area` | `str` | 是 | 域 ID，不能为空。 |
-    | `uids` | `list[str]` | 是 | 要查询的用户 UID 列表，不能为空。 |
+    | `uids` | `list[str] \| str` | 是 | 单个用户 UID 或 UID 列表。 |
     | `force` | `bool` | 否 | 是否强制重新获取并更新缓存 |
 
 === "返回值"
@@ -575,19 +584,19 @@ for uid, nickname in nicknames.items():
 
 === "缓存说明"
 
-    `get_area_members()` 带短期缓存。
+    `get_user_area_nicknames()` 按域和用户缓存昵称。
 
     相关配置：
 
     | 配置 | 默认值 | 说明 |
     | --- | --- | --- |
-    | `config.area_user_nickname_cache_ttl` | `300.0` | 域成员缓存有效期，单位为秒。 |
+    | `config.area_user_nickname_cache_ttl` | `300.0` | 域内昵称缓存有效期，单位为秒。 |
     | `config.area_user_nickname_cache_max_entries` | `20000` | 最大缓存条目数；小于等于 `0` 表示关闭缓存。 |
 
 
 ---
 
-## `populate_names(set_area=None, set_channel=None)`
+## `populate_names(*, set_area=None, set_channel=None)`
 
 遍历当前账号已加入的所有域以及各域下的频道，把 `(area_id, area_name)` 和 `(channel_id, channel_name)` 通过回调返还给业务层，方便上层做名称缓存或日志可读化。
 
@@ -614,7 +623,7 @@ print(result)
 
 === "返回值"
 
-    返回：`dict`。
+    返回 `NamePopulationResult`。
 
     | 字段 | 类型 | 说明 |
     | --- | --- | --- |

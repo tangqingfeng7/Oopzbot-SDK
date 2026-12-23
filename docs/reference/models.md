@@ -1,6 +1,6 @@
 # 数据模型
 
-SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通常从 `oopz_sdk.models` 导出；少数嵌套模型只在具体子模块中导出，下表会标出可直接导入的路径。
+常用模型从 `oopz_sdk.models` 导入。SDK 使用 Pydantic `>=2.4,<3`，声明为 `str` 的消息 ID、会话 ID 和时间戳会将数值转为字符串。
 
 > 除 Segment 分段类型外，响应、事件和附件等 Pydantic 模型都继承自内部 `BaseModel`（`extra="ignore"` + `populate_by_name=True`），调用 `model.model_dump(by_alias=True)` 可以拿到接近 API 的 camelCase 数据。
 
@@ -19,7 +19,8 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `MentionInfo`       | `oopz_sdk.models.message.MentionInfo` | 单条消息里的一个 mention，字段：`person`、`is_bot`、`bot_type`、`offset`。 |
 | `MediaInfo`         | `oopz_sdk.models.message.MediaInfo` | 消息附带的视频/封面元信息（`previewImage` / `rawVideo`）。字段：`file_key`、`file_size`、`hash`、`url`、`width`、`height`。 |
 | `MessageSendResult` | `oopz_sdk.models.MessageSendResult` | 发送消息成功的返回值，含 `message_id` 和 `timestamp`。 |
-| `PrivateSession`    | `oopz_sdk.models.PrivateSession` | 私信会话。字段：`uid`、`session_id`、`last_time`、`mute`。 |
+| `PrivateSession`    | `oopz_sdk.models.PrivateSession` | 私信会话。含 `uid`、`session_id`、`last_time`、`mute`、未读数 `unread_count` 和会话预览 `message`。 |
+| `ChannelUnread` | `oopz_sdk.models.ChannelUnread` | 频道未读统计。含 `channel`、`count`、`message_id` 和 `has_read_time`。 |
 | `Attachment`        | `oopz_sdk.models.Attachment` | 附件抽象基类。子类：`ImageAttachment` / `AudioAttachment` / `FileAttachment`。`Attachment.parse(payload)` 会按 `attachmentType` 自动派发到正确子类。 |
 | `ImageAttachment`   | `oopz_sdk.models.ImageAttachment` | 图片附件，含 `width` / `height` / `preview_file_key` / `animated`。可用 `ImageAttachment.from_manually(...)` 手动构造。 |
 | `AudioAttachment`   | `oopz_sdk.models.AudioAttachment` | 语音附件（`attachmentType=AUDIO`），额外字段 `duration`。 |
@@ -42,7 +43,7 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `content`              | `str`               | `content`            | 消息原始 content（含 markdown / 占位符）。 |
 | `text`                 | `str`               | `text`               | 渲染用的纯文本。                      |
 | `edit_time`            | `int`               | `editTime`           | 编辑时间，未编辑为 `0`。                |
-| `top_time`             | `str`               | `topTime`            | 置顶时间。缺失、`None` 或数值 `0` 会归一为空字符串；服务端下发字符串 `"0"` 时会原样保留。 |
+| `top_time`             | `str`               | `topTime`            | 置顶时间。缺失或为 `None` 时返回 `""`，零值返回 `"0"`。 |
 | `is_mention_all`       | `bool`              | `isMentionAll`       | 是否艾特全体。                       |
 | `mention_list`         | `list[MentionInfo]` | `mentionList`        | mention 列表。                   |
 | `sticker_id` / `file_key` / `url` / `animated` | `str` / `str` / `str` / `bool` | `id` / `fileKey` / `url` / `animated` | 仅自定义表情消息（`message_type` 为 `STICKER`）有值，这类消息的 `text` 为空。历史消息接口把它们放在 `attachments` 中，SDK 会取到这里。 |
@@ -50,9 +51,12 @@ SDK 使用 `pydantic v2` 对响应和事件进行建模。常用入口模型通�
 | `area_page`            | `str`               | `areaPage`           | 域翻页/分页相关字段，多数消息为空。     |
 | `area_count`           | `int`               | `areaCount`          | 域内某种计数，缺失时为 `0`。          |
 | `sender_is_bot`        | `bool`              | `senderIsBot`        | 发送者是否为机器人。                    |
+| `platform` | `str` | `platform` | 发送平台。 |
+| `version_limit` | `int` | `versionLimit` | 消息版本限制。 |
+| `fraud_warning` | `bool` | `fraudWarning` | 是否带有风险提醒。 |
 | `sender_bot_type`      | `str`               | `senderBotType`      | 机器人类型。                        |
 | `attachments`          | `list[Attachment]`  | `attachments`        | 解析后的附件列表。                     |
-| `reference_message`    | `Any`               | `referenceMessage`   | 被回复消息。                        |
+| `reference_message`    | `Any`               | `referenceMessage`   | 引用原文的字典，无原文时为 `None`。 |
 | `reference_message_id` | `str`               | `referenceMessageId` | 被回复消息 ID。                     |
 | `preview_image`        | `MediaInfo \| None`  | `previewImage`       | 视频消息的预览图。                     |
 | `raw_video`            | `MediaInfo \| None`  | `rawVideo`           | 视频消息的原始流信息。                   |
@@ -112,12 +116,14 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | `RoleInfo`                  | `oopz_sdk.models.RoleInfo` | 用户身份组列表项，含 `owned` 字段标识当前用户是否拥有该身份组。 |
 | `ChannelGroupInfo`          | `oopz_sdk.models.ChannelGroupInfo` | 频道分组（包含其下 `channels` 列表）。 |
 | `ChannelInfo`               | `oopz_sdk.models.area.ChannelInfo` | 频道分组里的单个频道项。 |
-| `ChannelSettings`           | `oopz_sdk.models.area.ChannelSettings` | 频道分组场景下使用的频道设置。 |
+| `ChannelInfoSettings`       | `oopz_sdk.models.area.ChannelInfoSettings` | 频道分组场景下使用的频道设置。 |
 | `ChannelSetting`            | `oopz_sdk.models.ChannelSetting` | `Channel.get_channel_setting_info(channel)` 返回的频道设置。 |
 | `ChannelEdit`               | `oopz_sdk.models.ChannelEdit` | 频道编辑请求模型。SDK 内部用 `ChannelEdit.from_setting(setting, area=..., channel=...)` 在 `update_channel(...)` 里构造请求 body，正常情况下不需要直接调用。 |
 | `ChannelType`               | `oopz_sdk.models.ChannelType` | 枚举：`TEXT` / `VOICE` / `AUDIO` / `ARTICLE`（`AUDIO` 是历史协议中语音类型的别名，`ARTICLE` 为帖子频道）。 |
 | `CreateChannelResult`       | `oopz_sdk.models.CreateChannelResult` | 创建频道结果，含新频道 ID 和默认设置。 |
 | `ChannelSign`               | `oopz_sdk.models.ChannelSign` | 进入频道或语音频道时返回的 sign 信息（`agora_sign`、`room_id` 等）。 |
+| `VoiceDisconnectedEvent` | `oopz_sdk.models.VoiceDisconnectedEvent` | [语音连接中断](events.md#voicedisconnectedevent)时所在的域和频道。 |
+| `VoicePlayEndEvent` | `oopz_sdk.models.VoicePlayEndEvent` | [自然播放结束](events.md#voiceplayendevent)时的域、频道和音频时长。 |
 | `VoiceChannelMemberInfo`    | `oopz_sdk.models.channel.VoiceChannelMemberInfo` | 单个语音频道成员信息。 |
 | `VoiceChannelMembersResult` | `oopz_sdk.models.VoiceChannelMembersResult` | 语音频道成员集合，按 `channel_id` 索引到成员列表。 |
 

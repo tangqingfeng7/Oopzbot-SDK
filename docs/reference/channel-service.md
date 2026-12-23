@@ -266,7 +266,7 @@ print(result.ok)
 
 ---
 
-## `enter_channel(channel, area, channel_type="TEXT", from_channel="", from_area="", pid="")`
+## `enter_channel(area, channel, channel_type="TEXT", from_channel="", from_area="", pid="")`
 
 进入指定频道。
 
@@ -276,8 +276,8 @@ print(result.ok)
 
 ```python
 sign = await client.channels.enter_channel(
-    channel="语音频道 ID",
     area="域 ID",
+    channel="语音频道 ID",
     channel_type="VOICE",
     pid="数字 PID", # 这个uid是bot的数字id, 也就是加好友的id
 )
@@ -295,8 +295,8 @@ print(sign.rtc_token)
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
-    | `channel` | `str` | 是 | - | 频道 ID，不能为空。 |
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
+    | `channel` | `str` | 是 | - | 频道 ID，不能为空。 |
     | `channel_type` | `str` | 否 | `"TEXT"` | 频道类型。进入语音频道时传 `"VOICE"`。 |
     | `from_channel` | `str` | 否 | `""` | 来源频道 ID，语音频道切换时使用。 |
     | `from_area` | `str` | 否 | `""` | 来源域 ID，语音频道切换时可使用。 |
@@ -322,6 +322,7 @@ print(sign.rtc_token)
     | `supplier` | `str` | `""` | 供应商。 |
     | `supplier_sign` | `str` | `""` | 供应商 sign。 |
     | `user_sign` | `str` | `""` | 用户 sign。 |
+    | `team_enabled` | `bool` | `False` | 接口返回的组队开关。 |
     | `voice_delay` | `str` | `"LOW"` | 语音延迟。 |
     | `voice_quality` | `str` | `"64k"` | 语音质量。 |
 
@@ -338,7 +339,7 @@ print(sign.rtc_token)
 
 ---
 
-## `leave_voice_channel(channel, area, target=None)`
+## `leave_voice_channel(area, channel, target=None)`
 
 退出语音频道。
 
@@ -346,8 +347,8 @@ print(sign.rtc_token)
 
 ```python
 result = await client.channels.leave_voice_channel(
-    channel="语音频道 ID",
     area="域 ID",
+    channel="语音频道 ID",
 )
 
 print(result.ok)
@@ -357,8 +358,8 @@ print(result.ok)
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
-    | `channel` | `str` | 是 | - | 语音频道 ID，不能为空。 |
     | `area` | `str` | 是 | - | 域 ID，不能为空。 |
+    | `channel` | `str` | 是 | - | 语音频道 ID，不能为空。 |
     | `target` | `str \| None` | 否 | `None` | 要移出语音频道的用户 UID；不传时默认使用当前机器人 UID。 |
 
 === "返回值"
@@ -429,7 +430,7 @@ for channel_id, members in result.channel_members.items():
 
 ---
 
-## `get_voice_channel_for_user(user_uid, area)`
+## `get_voice_channel_for_user(area, user_uid)`
 
 查询用户当前所在的语音频道 ID。
 
@@ -437,8 +438,8 @@ for channel_id, members in result.channel_members.items():
 
 ```python
 channel_id = await client.channels.get_voice_channel_for_user(
-    user_uid="用户 UID",
     area="域 ID",
+    user_uid="用户 UID",
 )
 
 if channel_id is None:
@@ -451,8 +452,8 @@ else:
 
     | 参数 | 类型 | 必填 | 说明 |
     | --- | --- | --- | --- |
-    | `user_uid` | `str` | 是 | 用户 UID。 |
     | `area` | `str` | 是 | 域 ID，不能为空。 |
+    | `user_uid` | `str` | 是 | 用户 UID。 |
 
 === "返回值"
 
@@ -465,15 +466,7 @@ else:
 
 === "说明"
 
-    该方法内部会调用 `get_voice_channel_members(area)`，然后遍历每个语音频道成员：
-
-    ```python
-    for ch_id, ch_members in members.channel_members.items():
-        for m in ch_members:
-            if m.uid == user_uid:
-                return ch_id
-    return None
-    ```
+    批量查成员所在频道时，用 `get_voice_channel_members(area)` 一次取回各频道的成员列表。
 
 ---
 
@@ -566,8 +559,6 @@ result = await client.channels.create_channel(
     channel_type=ChannelType.ARTICLE,
 )
 
-# 或通过 Article Service：
-# result = await client.articles.create_channel(area="域 ID", name="攻略交流区")
 print(result.channel_id, result.channel_type)
 ```
 

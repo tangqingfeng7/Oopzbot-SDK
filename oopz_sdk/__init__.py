@@ -55,6 +55,8 @@ from .models import (
     MessageEvent,
     MessageSendResult,
     OperationResult,
+    TalkRoomMessageEvent,
+    TalkRoomPresenceEvent,
     VoiceChannelMembersResult,
 )
 from .rich_text import RichText
@@ -65,6 +67,7 @@ from .services.media import Media
 from .services.person import Person
 from .services.message import Message as MessageService
 from .services.moderation import Moderation
+from .services.talk_room import TalkRoom
 from .services.voice import Voice
 
 from .version import __version__
@@ -118,6 +121,9 @@ __all__ = [
     "RetryConfig",
     "RichText",
     "Signer",
+    "TalkRoom",
+    "TalkRoomMessageEvent",
+    "TalkRoomPresenceEvent",
     "Voice",
     "VoiceChannelMembersResult",
     "__version__",

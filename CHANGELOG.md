@@ -2,7 +2,34 @@
 
 ## 未发布
 
-- 新增 `RichText`，可组合粗体、斜体、删除线、下划线、图片和成员提醒。用 `send_message(*msg, ...)` 或 `ctx.reply(*msg)` 发送。
+### 消息和图片
+
+- Pydantic 最低版本提高到 2.4。消息、私信和附件模型支持用 Python 字段名构造，接口返回的数字 ID 和时间戳会转换为字符串。
+- 新增 `RichText`，支持图文混排、文字样式和成员提醒。发送频道消息和私信时按用户 ID 合并重复提醒。
+- 新增私信会话、私信历史、频道置顶和未读数查询。频道和私信历史可用 `before_message_id` 翻页。
+- 用 `Image(file_key=...)` 复用最近 5 分钟上传、收到或查询到的图片。转发动图会保留动图标记、文件名和预览图。下载外部图片时不携带网关请求头和 Cookie。
+
+### Bot 和语音
+
+- 新增 `bot.talk_rooms`，支持进退娱乐派对语音厅、重连后重新订阅和收发公屏文字。原来的 `event_83`、`event_84`、`event_86` 分别改用 `talk_room.enter`、`talk_room.leave`、`talk_room.message`。进厅事件的 `method` 可区分正常进入和重连。
+- 网关就绪和离线时分别触发 `ready` 和 `offline`。`bot.is_ready()` 与 OneBot 的 `get_status` 同步反映连接状态。
+- `bot.ws.stop()` 停收网关消息后保留 REST、语音和适配器，方便处理完已收到的命令再调用 `bot.stop()`。启动失败或取消后可重新启动，重复启动会报错。
+- 原生语音自然播完会触发 `voice.play_end`。连接终止或收到本账号被移出频道的通知时触发 `voice.disconnected`。播放队列示例支持用 `--on-command` 等待「加入语音」指令。
+- 停播、切歌或退房会中断未完成的音频下载。切歌失败或取消后，播完事件只报告实际自然结束的音轨。
+- 并发入房只保留最后一次请求。重进或切回原频道时，迟到的进出房通知不会中断新连接。停机会等待退房完成，退房失败时会报告错误。
+- 回调鉴权失败时，Bot 会通知 `on_error` 并清理连接。心跳发送失败会触发重连。
+
+### OneBot
+
+- 两版都支持 NoneBot 通过 `event.reply` 读取引用、用 `to_me()` 识别对机器人的回复。引用只能使用同一会话、同一协议的消息 ID。
+- 修复本人消息、私信回显与撤回通知的 ID 和收件人不一致的问题。支持自定义 `self_id`。`cleanup_message_mapping` 只清理当前协议的记录，传 `0` 会清空该协议的消息记录。
+- v12 新增图片上传动作 `upload_file`。两版支持本地路径、Base64 和 URL，按内容识别 GIF。HTTP 请求体和 WebSocket 单条动作上限统一为 16 MiB。
+- v11 支持 `reply` 消息段和 CQ 码引用。`auto_escape=true` 保留文本原样。快速回复群消息默认提及发送者，可用 `at_sender=false` 关闭。
+- v11 好友请求支持快速审批和备注。可选的 `set_group_ban` 作用于整个域，默认时长对应 Oopz 的 1 小时档位，传 `0` 解除禁言。
+- v12 可在 `OopzConfig` 中启用。WebSocket 建连后依次发送 `connect` 和 `status_update`。Webhook 支持按顺序执行响应中的动作。
+- **v12 撤回事件变更**。原 `message_delete` 拆分为 `channel_message_delete` 和 `private_message_delete`。事件 ID 与消息 ID 分开，编辑和撤回沿用原消息 ID。
+- 两版停机期间只接受 `get_status` 查询。v12 离线 Webhook 在整体停机时合计最多等待 2 秒。
+- 参数错误时，v11 返回 `1400`。v12 区分请求格式错误 `10001`、动作参数错误 `10003` 和消息段错误 `10006`。
 
 ## 0.18.0
 
