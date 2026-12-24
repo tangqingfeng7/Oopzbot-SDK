@@ -429,13 +429,17 @@ class OopzBot:
                     return
                 await self.dispatcher.dispatch(name, event, ctx)
 
-        except Exception as exc:
+        except OopzAuthError as exc:
             logger.exception("Unhandled exception while processing websocket event: %s", exc)
             setattr(exc, "_oopz_error_dispatched", True)
             # 消息回调内调用 stop() 时，离线回调的鉴权异常已经上报。
             if exc is not self._run_error:
                 await self._handle_error(exc)
             raise
+        except Exception as exc:
+            # 抛给网关会被当成致命错误。一条事件解析或处理失败，只跳过这一条。
+            logger.exception("处理网关事件失败，已跳过: %s", exc)
+            await self._handle_error(exc)
 
     async def _handle_error(self, error) -> None:
         ctx = self._make_context(event=error)
@@ -491,8 +495,16 @@ class OopzBot:
             if self.is_stopping():
                 break
             emit_event = getattr(adapter, "emit_event", None)
-            if emit_event is not None:
+            if emit_event is None:
+                continue
+            try:
                 await emit_event(event)
+            except OopzAuthError:
+                raise
+            except Exception as exc:
+                # 一个适配器失败，不影响其他适配器和用户注册的回调。
+                logger.exception("适配器处理事件失败: event=%s adapter=%r", event.event_name, adapter)
+                await self._handle_error(exc)
 
     async def _subscribe_joined_area_events_on_startup(self) -> None:
         if not self.config.auto_subscribe_joined_areas:

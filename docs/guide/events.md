@@ -64,7 +64,7 @@ async def on_role_change(ctx, event):
 | `@bot.on_private_message_edit` | `message.private.edit` | 私信消息编辑。                           |
 | `@bot.on_recall`               | `recall`               | 频道消息撤回。                           |
 | `@bot.on_private_recall`       | `recall.private`       | 私信消息撤回。                           |
-| `@bot.on_error`                | `error`                | handler 或底层连接错误。                  |
+| `@bot.on_error`                | `error`                | handler、事件解析、适配器或底层连接错误。        |
 | `@bot.on_close`                | `close`                | WebSocket 关闭。                     |
 | `@bot.on_reconnect`            | `reconnect`            | WebSocket 重连。                     |
 | `@bot.on_raw_event`            | `raw_event`            | 经过 SDK 过滤后的事件分发。                   |

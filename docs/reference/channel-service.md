@@ -424,7 +424,7 @@ for channel_id, members in result.channel_members.items():
 
 === "缓存说明"
 
-    SDK 会缓存语音频道 ID 列表 300 秒。
+    SDK 会缓存域的频道列表，默认 300 秒，可用 `config.area_channels_cache_ttl` 调整。通过 SDK 创建或删除频道，以及收到频道创建、更新或删除事件时，缓存会立即失效。
 
     缓存的只是“哪些频道是语音频道”，不是语音频道里的成员列表。
 

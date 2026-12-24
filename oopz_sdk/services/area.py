@@ -190,7 +190,9 @@ class AreaService(BaseService):
         url_path = "/client/v1/area/v1/detail/v1/channels"
         params = {"area": area}
         data = await self._request_data("GET", url_path, params=params)
-        return [models.ChannelGroupInfo.from_api(item) for item in data]
+        groups = [models.ChannelGroupInfo.from_api(item) for item in data]
+        self.cache.set_area_channels(area, groups)
+        return groups
 
     async def get_area_user_detail(self, area: str, target: str) -> models.AreaUserDetail:
         """获取指定用户在域内的角色列表和禁言/禁麦状态。"""

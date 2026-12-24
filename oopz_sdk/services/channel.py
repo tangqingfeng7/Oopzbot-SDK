@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from typing import Optional
 
 from oopz_sdk import models
@@ -36,13 +35,6 @@ def _require_article_roles(value: list[int]) -> list[int]:
 
 class Channel(BaseService):
     """Channel-related platform capabilities."""
-
-    def _get_voice_ids_cache_store(self) -> dict[str, dict]:
-        store = getattr(self, "_voice_ids_cache", None)
-        if not isinstance(store, dict):
-            store = {}
-            self._voice_ids_cache = store
-        return store
 
     async def get_channel_setting_info(self, channel: str) -> models.ChannelSetting:
         """获取频道设置详情（名称、访问权限等）。"""
@@ -109,6 +101,8 @@ class Channel(BaseService):
         #     body["isTemp"] = False
 
         data = await self._request_data("POST", "/client/v1/area/v1/channel/v1/create", body=body)
+        # 未订阅域事件时收不到创建通知，这里直接清理。
+        self.cache.invalidate_area_channels(area)
         return models.CreateChannelResult.from_api(data)
 
     async def update_channel(
@@ -468,6 +462,7 @@ class Channel(BaseService):
         url_path = "/client/v1/area/v1/channel/v1/delete"
 
         resp = await self._request_data("DELETE", url_path, params=params)
+        self.cache.invalidate_area_channels(area)
 
         return models.OperationResult.from_api(resp)
 
@@ -527,18 +522,15 @@ class Channel(BaseService):
         return models.OperationResult.from_api(resp)
 
     async def _get_voice_channel_ids(self, area: str) -> list[str]:
-        cache_store = self._get_voice_ids_cache_store()
-        cached = cache_store.get(area)
-        if cached and time.time() - cached["ts"] < 300:
-            return cached["ids"]
-        groups: list[models.ChannelGroupInfo] = await self._bot.areas.get_area_channels(area)
-        ids: list[str] = []
-        for g in groups:
-            for ch in g.channels:
-                if ch.channel_type in ("VOICE", "AUDIO"):
-                    ids.append(ch.channel_id)
-        cache_store[area] = {"ids": ids, "ts": time.time()}
-        return ids
+        groups = self.cache.get_area_channels(area)
+        if groups is None:
+            groups = await self._bot.areas.get_area_channels(area)
+        return [
+            ch.channel_id
+            for group in groups
+            for ch in group.channels
+            if ch.channel_type in ("VOICE", "AUDIO")
+        ]
 
     async def get_voice_channel_members(
         self,

@@ -46,6 +46,10 @@ async def on_close(ctx, close_info):
     print(close_info["reason"], close_info["reconnecting"])
 ```
 
+单条事件解析失败、适配器或回调抛出普通异常时，Bot 记录日志并通知 `on_error`，然后继续接收后续事件。
+
+SDK 日志使用标准 `logging`，logger 名为 `oopz_sdk`。可以用 `logging.basicConfig(level=logging.INFO)` 统一配置，也可以调用 `oopz_sdk.setup_logging("INFO")` 单独输出 SDK 日志。
+
 消息或语音回调抛出 `OopzAuthError` 时，Bot 通知 `on_error`，清理资源后由 `run()` 或 `start()` 抛出异常。恢复凭据后可以重新启动。
 
 ## 事件注册方式

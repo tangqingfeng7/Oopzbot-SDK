@@ -175,7 +175,7 @@ class OopzConfig:
     userinfo_cache_ttl: float = 1800.0
 
     area_channels_cache_max_entries: int = 1000
-    area_channels_cache_ttl: float = 1800.0
+    area_channels_cache_ttl: float = 300.0
 
     person_profiles_cache_max_entries: int = 3000
     person_profile_cache_ttl: float = 1800.0
