@@ -4,9 +4,44 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, call
 
-from oopz_sdk import OopzApiError, OopzBot, TalkRoomMessageEvent, TalkRoomPresenceEvent
+from oopz_sdk import OopzApiError, OopzBot, SubscribedTalkRoom, TalkRoomMessageEvent, TalkRoomPresenceEvent
 from oopz_sdk.client.ws import CloseInfo
 from oopz_sdk.testing.factories import make_config
+from oopz_sdk.transport.ws import WebSocketClosedError
+
+
+class DroppingTransport:
+    """第 1 次连接收消息时断线，第 2 次连接在订阅语音厅时断线，第 3 次保持连接。"""
+
+    def __init__(self):
+        self.connections = 0
+        self.subscribed = []
+        self.stable = asyncio.Event()
+        self.closing = asyncio.Event()
+
+    @property
+    def closed(self):
+        return self.closing.is_set()
+
+    async def connect(self):
+        self.connections += 1
+        self.closing.clear()
+
+    async def close(self):
+        self.closing.set()
+
+    async def send_json(self, packet):
+        if packet["event"] != 248:
+            return
+        if self.connections == 2:
+            raise ConnectionResetError("Cannot write to closing transport")
+        self.subscribed.append(self.connections)
+
+    async def recv(self):
+        if self.connections == 3:
+            self.stable.set()
+            await self.closing.wait()
+        raise WebSocketClosedError(code=1006, reason="连接断开")
 
 
 class TalkRoomTests(IsolatedAsyncioTestCase):
@@ -58,16 +93,25 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
         await self.bot.stop()
         self.assertIsNone(self.rooms.room_id)
         self.assertEqual(self.request.await_args_list, [
-            call("GET", "/trs/subscribe/v1/list", params=None, body=None),
             call("POST", "/trs/room/v1/enter", body={
                 "roomId": "room", "pid": "123", "password": "", "needSign": True, "followType": "normal",
             }),
             call("POST", "/trs/room/v1/exit", body={"roomId": "room"}),
-            call("POST", "/trs/subscribe/v1/cancel", body={"roomId": "room"}),
         ])
 
-    async def test_leave_preserves_existing_account_subscription(self):
-        self.items.append({"itemType": "TALKROOM", "id": "room"})
+    async def test_connection_lost_while_resubscribing_keeps_bot_running(self):
+        gateway = self.bot.ws.transport = DroppingTransport()
+        self.bot.config.heartbeat.reconnect_interval = 0.01
+        await self.rooms.join("room")
+        with self.assertLogs("oopz_sdk.services.talk_room", "WARNING"):
+            running = asyncio.create_task(self.bot.start())
+            await asyncio.wait_for(gateway.stable.wait(), 2)
+        self.assertEqual(gateway.subscribed, [1, 3])
+        self.assertEqual(self.rooms.room_id, "room")
+        await self.bot.stop()
+        await running
+
+    async def test_leave_keeps_account_subscription(self):
         await self.bot.ws.on_open()
         await asyncio.gather(self.rooms.join("room"), self.rooms.join("room"))
         with self.assertRaisesRegex(RuntimeError, "leave"):
@@ -79,8 +123,22 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
             {"roomIds": ["room"], "type": 0, "uid": "person"},
         ])
         self.assertEqual([c.args[1] for c in self.request.await_args_list], [
-            "/trs/subscribe/v1/list", "/trs/room/v1/enter", "/trs/room/v1/exit",
+            "/trs/room/v1/enter", "/trs/room/v1/exit",
         ])
+
+    async def test_subscribed_rooms_exclude_areas_and_can_be_joined(self):
+        self.assertEqual(await self.rooms.get_subscribed_rooms(), [])
+        self.items.insert(0, {
+            "id": "room", "code": "1234", "name": "语音厅", "avatar": "https://example.com/a.png",
+            "owner": "host", "groupID": "", "groupName": "", "itemType": "TALKROOM", "areaLevel": 0,
+        })
+        [room] = await self.rooms.get_subscribed_rooms()
+        self.assertEqual(room, SubscribedTalkRoom(
+            room_id="room", code="1234", name="语音厅", avatar="https://example.com/a.png", owner="host",
+        ))
+        self.assertIsNone(self.rooms.room_id)
+        await self.rooms.join(room.room_id)
+        self.assertEqual(self.rooms.room_id, "room")
 
     async def test_talk_room_and_area_subscriptions_are_independent(self):
         self.bot.config.auto_subscribe_joined_areas = True
@@ -95,13 +153,13 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
 
     async def test_rejected_entry_does_not_subscribe_or_exit(self):
         await self.bot.ws.on_open()
-        self.request.side_effect = [{"status": True, "data": []}, OopzApiError("进厅失败")]
+        self.request.side_effect = OopzApiError("进厅失败")
         with self.assertRaises(OopzApiError):
             await self.rooms.join("room")
         await self.rooms.leave()
         self.assertIsNone(self.rooms.room_id)
         self.send.assert_not_awaited()
-        self.assertEqual(self.request.await_count, 2)
+        self.request.assert_awaited_once()
 
     async def test_failed_subscription_rolls_back_entry(self):
         await self.bot.ws.on_open()
@@ -109,22 +167,19 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionError):
             await self.rooms.join("room")
         self.assertIsNone(self.rooms.room_id)
-        self.assertEqual([c.args[1] for c in self.request.await_args_list[-2:]], [
-            "/trs/room/v1/exit", "/trs/subscribe/v1/cancel",
-        ])
+        self.assertEqual(self.request.await_args.args[1], "/trs/room/v1/exit")
 
-    async def test_failed_cancel_can_be_retried_without_second_exit(self):
+    async def test_failed_exit_keeps_room_and_can_be_retried(self):
         await self.bot.ws.on_open()
         await self.rooms.join("room")
-        self.request.side_effect = [{"status": True}, OopzApiError("取消失败"), {"status": True}]
+        self.request.side_effect = [OopzApiError("退厅失败"), {"status": True}]
         with self.assertRaises(OopzApiError):
             await self.rooms.leave()
-        self.assertIsNone(self.rooms.room_id)
+        self.assertEqual(self.rooms.room_id, "room")
+        self.assertEqual([body["type"] for body in self.subscriptions()], [1])
         await self.rooms.leave()
+        self.assertIsNone(self.rooms.room_id)
         self.assertEqual([body["type"] for body in self.subscriptions()], [1, 0])
-        self.assertEqual([c.args[1] for c in self.request.await_args_list[-3:]], [
-            "/trs/room/v1/exit", "/trs/subscribe/v1/cancel", "/trs/subscribe/v1/cancel",
-        ])
 
     async def test_presence_and_chat_dispatch(self):
         events = []
