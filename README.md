@@ -60,7 +60,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-账号密码登录和语音功能都随 SDK 一起安装，不需要浏览器，也不需要单独安装 ffmpeg。只有浏览器登录和浏览器语音后端需要额外安装[Playwright](https://tangqingfeng7.github.io/Oopzbot-SDK/guide/installation/#可选浏览器功能)。
+账号密码登录和语音功能都随 SDK 一起安装，不需要浏览器，也不需要单独安装 ffmpeg。只有浏览器语音后端和兜底用的凭据提取脚本需要额外安装 [Playwright](https://tangqingfeng7.github.io/Oopzbot-SDK/guide/installation/#可选浏览器功能)。
 
 ## 🚀 快速开始
 

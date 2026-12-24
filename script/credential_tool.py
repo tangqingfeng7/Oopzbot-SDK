@@ -1,31 +1,29 @@
+"""用真实浏览器登录 Oopz 网页端，提取 SDK 需要的凭据（含签名私钥）。
+
+账号密码登录失效时用它兜底。先安装 SDK，再运行：
+
+    python credential_tool.py
+
+默认打印可直接设置的环境变量，之后用 ``OopzConfig.from_env()`` 创建配置。
+"""
+
+import argparse
 import asyncio
 import json
 import os
-import re
 import sys
-import time
+
+from oopz_sdk import OopzLoginCredentials, save_credentials_json
+from oopz_sdk.auth.password_login import _bash_env_lines, _powershell_env_lines
+from oopz_sdk.utils.jwt import jwt_expired
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 BROWSER_DATA_DIR = os.path.join(PROJECT_ROOT, ".oopz_capture_credentials")
 OOPZ_WEB_URL = "https://web.oopz.cn"
 
+LOGIN_TIMEOUT_SECONDS = 300
 WS_EVENT_AUTH = 253
-
-
-def _is_jwt_expired(token: str) -> bool:
-    """解码 JWT payload，检查 exp 是否已过期（不校验签名）"""
-    try:
-        import base64
-        payload_b64 = token.split(".")[1]
-        payload_b64 += "=" * (4 - len(payload_b64) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(payload_b64))
-        exp = payload.get("exp")
-        if exp is None:
-            return False
-        return exp <= time.time()
-    except Exception:
-        return False
 
 
 def ensure_playwright():
@@ -322,28 +320,52 @@ def jwk_to_pem(jwk_data):
 # 核心：浏览器捕获
 # ---------------------------------------------------------------------------
 
-async def capture_credentials():
-    """启动浏览器，捕获 Oopz 凭据"""
+async def capture_credentials() -> OopzLoginCredentials | None:
+    """打开浏览器等待用户登录，返回捕获到的凭据；没有登录时返回 None。"""
     from playwright.async_api import async_playwright
 
-    credentials = {
-        "person_uid": None,
-        "device_id": None,
-        "jwt_token": None,
-        "private_key_pem": None,
-    }
-    header_done = asyncio.Event()
+    captured: dict[str, str] = {}
+    finished = asyncio.Event()
+    expired_warned = False
 
-    print("=" * 60)
-    print("  Oopz 凭据获取工具")
-    print("=" * 60)
-    print()
-    print("  即将打开浏览器，请在 Oopz 网页端登录你的账号。")
-    print("  登录成功后工具将自动从请求中提取所需凭据。")
-    print("  如果之前已登录，进入页面后将自动捕获。")
-    print()
-    print("-" * 60)
+    def accept(person_uid, device_id, token, app_version="") -> None:
+        # 各项必须来自同一个请求，否则换账号登录时会把旧 UID 和新 token 拼在一起。
+        nonlocal expired_warned
+        if captured or not (person_uid and device_id and token):
+            return
+        if jwt_expired(token):
+            if not expired_warned:
+                expired_warned = True
+                print("  [!] 浏览器里的登录已过期，请重新登录")
+            return
+        captured.update(
+            person_uid=person_uid, device_id=device_id, jwt_token=token, app_version=app_version or ""
+        )
+        print(f"  [+] 已捕获登录凭据，用户 UID: {person_uid}")
+        finished.set()
 
+    def on_request(request) -> None:
+        headers = request.headers
+        accept(
+            headers.get("oopz-person"),
+            headers.get("oopz-device-id"),
+            headers.get("oopz-signature"),
+            headers.get("oopz-app-version-number"),
+        )
+
+    def on_frame(payload) -> None:
+        try:
+            data = json.loads(payload)
+            if data.get("event") != WS_EVENT_AUTH:
+                return
+            body = data.get("body") or {}
+            if isinstance(body, str):
+                body = json.loads(body)
+            accept(body.get("person"), body.get("deviceId"), body.get("signature"))
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+    print("即将打开浏览器，请在 Oopz 网页端登录。之前登录过的账号会自动捕获。")
     async with async_playwright() as p:
         context = await p.chromium.launch_persistent_context(
             user_data_dir=BROWSER_DATA_DIR,
@@ -352,116 +374,33 @@ async def capture_credentials():
             locale="zh-CN",
             args=["--disable-blink-features=AutomationControlled"],
         )
-
-        page = context.pages[0] if context.pages else await context.new_page()
-
-        # 注入 Web Crypto 钩子（页面加载前生效）
-        await page.add_init_script(JS_CRYPTO_HOOK)
-
-        # ---------- HTTP 请求拦截 ----------
-        def on_request(request):
-            h = request.headers
-            if h.get("oopz-person") and not credentials["person_uid"]:
-                credentials["person_uid"] = h["oopz-person"]
-                print(f"  [✓] 用户 UID:  {credentials['person_uid']}")
-            if h.get("oopz-device-id") and not credentials["device_id"]:
-                credentials["device_id"] = h["oopz-device-id"]
-                print(f"  [✓] 设备 ID:   {credentials['device_id']}")
-            sig = h.get("oopz-signature")
-            if sig and not credentials["jwt_token"]:
-                if _is_jwt_expired(sig):
-                    if not getattr(on_request, "_warned_expired", False):
-                        on_request._warned_expired = True
-                        print(f"  [!] 检测到过期 JWT，已跳过。请在浏览器中重新登录以获取新 Token")
-                else:
-                    credentials["jwt_token"] = sig
-                    preview = sig[:50] + "..." if len(sig) > 50 else sig
-                    print(f"  [✓] JWT Token:  {preview}")
-
-            if all(credentials[k] for k in ("person_uid", "device_id", "jwt_token")):
-                header_done.set()
-
-        page.on("request", on_request)
-
-        # ---------- WebSocket 帧拦截（备用） ----------
-        def on_websocket(ws):
-            def on_frame(payload):
-                try:
-                    data = json.loads(payload)
-                    if data.get("event") != WS_EVENT_AUTH:
-                        return
-                    body = json.loads(data.get("body", "{}"))
-                    if body.get("person") and not credentials["person_uid"]:
-                        credentials["person_uid"] = body["person"]
-                        print(f"  [✓] 用户 UID (ws):  {credentials['person_uid']}")
-                    if body.get("deviceId") and not credentials["device_id"]:
-                        credentials["device_id"] = body["deviceId"]
-                        print(f"  [✓] 设备 ID (ws):   {credentials['device_id']}")
-                    ws_sig = body.get("signature")
-                    if ws_sig and not credentials["jwt_token"]:
-                        if _is_jwt_expired(ws_sig):
-                            if not getattr(on_frame, "_warned_expired", False):
-                                on_frame._warned_expired = True
-                                print(f"  [!] 检测到过期 JWT (ws)，已跳过。请在浏览器中重新登录以获取新 Token")
-                        else:
-                            credentials["jwt_token"] = ws_sig
-                            preview = ws_sig[:50] + "..." if len(ws_sig) > 50 else ws_sig
-                            print(f"  [✓] JWT Token (ws):  {preview}")
-
-                    if all(credentials[k] for k in ("person_uid", "device_id", "jwt_token")):
-                        header_done.set()
-                except Exception:
-                    pass
-
-            ws.on("framesent", on_frame)
-
-        page.on("websocket", on_websocket)
-
-        # ---------- 打开页面 ----------
-        await page.goto(OOPZ_WEB_URL, wait_until="domcontentloaded")
-        print(f"\n  浏览器已打开 {OOPZ_WEB_URL}")
-        print("  正在等待捕获凭据（登录后自动获取）...\n")
-
         try:
-            await asyncio.wait_for(header_done.wait(), timeout=300)
-        except asyncio.TimeoutError:
-            print("\n  [!] 等待超时（5 分钟），跳过请求头捕获")
+            # 窗口被关掉时不用等到超时。
+            context.on("close", lambda _: finished.set())
+            page = context.pages[0] if context.pages else await context.new_page()
+            await page.add_init_script(JS_CRYPTO_HOOK)
+            page.on("request", on_request)
+            page.on("websocket", lambda ws: ws.on("framesent", on_frame))
+            await page.goto(OOPZ_WEB_URL, wait_until="domcontentloaded")
 
-        has_headers = all(credentials[k] for k in ("person_uid", "device_id", "jwt_token"))
-        if has_headers:
-            print("\n  请求头凭据已全部捕获！")
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=LOGIN_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            if not captured:
+                return None
 
-        # ---------- 提取 RSA 私钥 ----------
-        # 等待页面完成 API 调用（触发 sign），给钩子时间捕获密钥
-        print("  正在等待 RSA 密钥捕获...\n")
-        await asyncio.sleep(3)
+            # 页面首次签名时钩子才能拿到私钥。
+            await asyncio.sleep(3)
+            private_key = None
+            try:
+                private_key = await _try_extract_key(page) or await _retry_with_clear(page)
+            except Exception as exc:
+                print(f"  [!] 提取私钥失败: {exc}")
+        finally:
+            await context.close()
 
-        credentials["private_key_pem"] = await _try_extract_key(page)
-
-        # 如果钩子没捕获到（密钥已缓存在 IndexedDB 且未经 importKey），
-        # 尝试清除浏览器存储后刷新，迫使页面重新 import/generate
-        if not credentials["private_key_pem"]:
-            credentials["private_key_pem"] = await _retry_with_clear(page)
-
-        if not credentials["private_key_pem"]:
-            print()
-            print("  ╔══════════════════════════════════════════════════╗")
-            print("  ║  未能自动提取 RSA 私钥，请手动获取：            ║")
-            print("  ║                                                  ║")
-            print("  ║  1. 在浏览器中按 F12 打开 DevTools               ║")
-            print("  ║  2. 切到 Application → IndexedDB                 ║")
-            print("  ║  3. 逐个展开数据库/存储，查找 CryptoKey 条目     ║")
-            print("  ║  4. 或在 Console 中执行:                         ║")
-            print("  ║     window.__oopz_key_events                     ║")
-            print("  ║     查看密钥操作日志以定位问题                   ║")
-            print("  ╚══════════════════════════════════════════════════╝")
-            print()
-            input("  按 Enter 关闭浏览器...")
-
-        print("\n  正在关闭浏览器...")
-        await context.close()
-
-    return credentials
+    return OopzLoginCredentials(private_key_pem=private_key or "", **captured)
 
 
 async def _try_extract_key(page) -> str | None:
@@ -478,7 +417,7 @@ async def _try_extract_key(page) -> str | None:
 
         pem = captured.get("pem")
         if pem:
-            print(f"  [✓] RSA 私钥:  已通过 Crypto API 钩子捕获")
+            print(f"  [+] RSA 私钥:  已通过 Crypto API 钩子捕获")
             return pem
     except Exception as exc:
         print(f"  [!] 读取钩子数据失败: {exc}")
@@ -497,14 +436,14 @@ async def _try_extract_key(page) -> str | None:
                 pem = item.get("pem")
                 if pem:
                     pem = pem.replace("\\n", "\n")
-                    print(f"  [✓] RSA 私钥:  已从 {item['type']} 提取")
+                    print(f"  [+] RSA 私钥:  已从 {item['type']} 提取")
                     return pem
 
                 jwk = item.get("jwk")
                 if jwk:
                     pem = jwk_to_pem(jwk)
                     if pem:
-                        print(f"  [✓] RSA 私钥:  已从 JWK 转换为 PEM")
+                        print(f"  [+] RSA 私钥:  已从 JWK 转换为 PEM")
                         return pem
         else:
             print("  [i] 存储扫描未发现任何密钥数据")
@@ -572,7 +511,7 @@ async def _retry_with_clear(page) -> str | None:
             captured = await page.evaluate(JS_GET_CAPTURED)
             pem = captured.get("pem")
             if pem:
-                print(f"  [✓] RSA 私钥:  刷新后通过钩子成功捕获！")
+                print(f"  [+] RSA 私钥:  刷新后通过钩子成功捕获！")
                 return pem
             events = captured.get("events", [])
             if events and i % 3 == 0:
@@ -585,151 +524,35 @@ async def _retry_with_clear(page) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 结果展示 & 保存
-# ---------------------------------------------------------------------------
-
-def display_results(credentials):
-    """格式化显示捕获结果"""
-    print("\n" + "=" * 60)
-    print("  捕获结果")
-    print("=" * 60)
-
-    items = [
-        ("用户 UID (person_uid)", credentials.get("person_uid")),
-        ("设备 ID  (device_id)", credentials.get("device_id")),
-        ("JWT Token (jwt_token)", credentials.get("jwt_token")),
-    ]
-    for label, value in items:
-        ok = "✓" if value else "✗"
-        display = value or "未获取"
-        if "jwt_token" in label and value and len(value) > 60:
-            display = value[:60] + "..."
-        print(f"  [{ok}] {label}: {display}")
-
-    pem = credentials.get("private_key_pem")
-    ok = "✓" if pem else "✗"
-    print(f"  [{ok}] RSA 私钥: {'已获取' if pem else '未获取'}")
-
-    if pem:
-        lines = pem.strip().splitlines()
-        print(f"\n      RSA 私钥预览 ({len(lines)} 行):")
-        print(f"        {lines[0]}")
-        if len(lines) > 2:
-            print(f"        {lines[1][:60]}...")
-            print(f"        ...")
-        print(f"        {lines[-1]}")
-
-    print()
-
-
-def save_config(credentials):
-    """将捕获的凭据写入 config.py 和 private_key.py"""
-    config_path = os.path.join(PROJECT_ROOT, "config.py")
-    pk_path = os.path.join(PROJECT_ROOT, "private_key.py")
-    saved = []
-
-    # ---- 更新 config.py ----
-    has_config = any(credentials.get(k) for k in ("person_uid", "device_id", "jwt_token"))
-    if has_config:
-        if os.path.exists(config_path):
-            with open(config_path, "r", encoding="utf-8") as f:
-                content = f.read()
-
-            replacements = {
-                "device_id": credentials.get("device_id"),
-                "person_uid": credentials.get("person_uid"),
-                "jwt_token": credentials.get("jwt_token"),
-            }
-            for key, value in replacements.items():
-                if value:
-                    content = re.sub(
-                        rf'("{key}"\s*:\s*)"[^"]*"',
-                        rf'\1"{value}"',
-                        content,
-                    )
-
-            with open(config_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            saved.append("config.py")
-        else:
-            print("  [!] config.py 不存在，请先从 config.example.py 复制")
-
-    # ---- 更新 private_key.py ----
-    pem = credentials.get("private_key_pem")
-    if pem:
-        pk_content = (
-            '"""RSA 私钥（由 credential_tool.py 自动生成）"""\n'
-            "\n"
-            "from cryptography.hazmat.primitives import serialization\n"
-            "from cryptography.hazmat.backends import default_backend\n"
-            "\n"
-            f'PRIVATE_KEY_PEM = b"""{pem}"""\n'
-            "\n"
-            "\n"
-            "def get_private_key():\n"
-            '    """加载并返回 RSA 私钥对象"""\n'
-            "    return serialization.load_pem_private_key(\n"
-            "        PRIVATE_KEY_PEM,\n"
-            "        password=None,\n"
-            "        backend=default_backend(),\n"
-            "    )\n"
-        )
-        with open(pk_path, "w", encoding="utf-8") as f:
-            f.write(pk_content)
-        saved.append("private_key.py")
-
-    # ---- 保存凭据摘要 txt ----
-    txt_path = os.path.join(PROJECT_ROOT, "data", "credentials.txt")
-    os.makedirs(os.path.dirname(txt_path), exist_ok=True)
-    with open(txt_path, "w", encoding="utf-8") as f:
-        f.write("Oopz Bot 凭据\n")
-        f.write(f"生成时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-        f.write("=" * 60 + "\n\n")
-        f.write(f"用户 UID (person_uid):\n{credentials.get('person_uid', '')}\n\n")
-        f.write(f"设备 ID (device_id):\n{credentials.get('device_id', '')}\n\n")
-        f.write(f"JWT Token (jwt_token):\n{credentials.get('jwt_token', '')}\n\n")
-        if pem:
-            f.write(f"RSA 私钥 (PEM):\n{pem}\n")
-    saved.append("credentials.txt")
-
-    if saved:
-        print(f"  [✓] 已保存到: {', '.join(saved)}")
-    else:
-        print("  [!] 没有可保存的凭据")
-
-
-# ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
 
-def main():
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="用浏览器登录 Oopz 并提取 SDK 凭据")
+    parser.add_argument("--print-env", choices=("powershell", "bash"), help="打印可直接设置的环境变量")
+    parser.add_argument("--output", help="保存凭据 JSON 的路径；文件含真实 token 和私钥")
+    args = parser.parse_args(argv)
+    if not args.print_env and not args.output:
+        args.print_env = "powershell" if os.name == "nt" else "bash"
+
     if not ensure_playwright():
-        return
-
+        return 1
     credentials = asyncio.run(capture_credentials())
-    display_results(credentials)
+    if credentials is None:
+        print("没有捕获到登录凭据，请重新运行并完成登录。")
+        return 1
 
-    has_any = any(credentials.get(k) for k in ("person_uid", "device_id", "jwt_token", "private_key_pem"))
-    if not has_any:
-        print("  未能捕获任何凭据，请重试。")
-        return
-
-    if "--save" in sys.argv:
-        save_config(credentials)
-    else:
-        print("  是否保存到配置文件？")
-        print("  将更新: config.py (UID/设备ID/Token) + private_key.py (RSA 私钥)")
-        choice = input("\n  输入 y 确认保存，其他键跳过: ").strip().lower()
-        if choice == "y":
-            save_config(credentials)
-        else:
-            print("\n  已跳过保存。你可以手动将上述值填入配置文件。")
-
-    print()
-    print("=" * 60)
-    print("  完成！")
-    print("=" * 60)
+    print(json.dumps(credentials.masked(), ensure_ascii=False, indent=2))
+    if not credentials.private_key_pem:
+        print("[!] 没有获取到签名私钥。SDK 会改用内置私钥，如果官方已更换密钥，这组凭据将无法使用。")
+    if args.output:
+        print(f"已保存凭据 JSON: {save_credentials_json(credentials, args.output)}")
+    if args.print_env == "powershell":
+        print(_powershell_env_lines(credentials))
+    elif args.print_env == "bash":
+        print(_bash_env_lines(credentials))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

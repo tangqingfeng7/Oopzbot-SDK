@@ -8,10 +8,23 @@ import os
 import warnings
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
-from .constants import DEFAULT_HEADERS
+from .constants import DEFAULT_APP_VERSION, DEFAULT_HEADERS
 from .routes import resolve_ws_url
 
 logger = logging.getLogger(__name__)
+
+# from_env() 读取的环境变量，不含前缀。
+_ROUTE_ENV = {"base_url": "BASE_URL", "ws_url": "WS_URL"}
+_LOGIN_ENV = {
+    "method": "LOGIN_METHOD",
+    "phone": "LOGIN_PHONE",
+    "password": "LOGIN_PASSWORD",
+    "device_id": "DEVICE_ID",
+    "person_uid": "PERSON_UID",
+    "jwt_token": "JWT_TOKEN",
+    "private_key": "PRIVATE_KEY",
+    "app_version": "APP_VERSION",
+}
 
 
 @dataclass
@@ -155,7 +168,7 @@ class OopzConfig:
 
     base_url: str = "https://gateway.oopz.cn"
     ws_url: str = ""  # 留空时在构造配置时按 HTTP 网关选择配套线路。
-    app_version: str = "91628"
+    app_version: str = DEFAULT_APP_VERSION
     channel: str = "Web"
     platform: str = "windows"
     web: bool = True
@@ -212,13 +225,6 @@ class OopzConfig:
             self.private_key = self._fallback_private_key()
 
     @staticmethod
-    def _require_non_empty(value: str, field_name: str) -> str:
-        text = str(value or "").strip()
-        if not text:
-            raise ValueError(f"{field_name} is required")
-        return text
-
-    @staticmethod
     def _normalize_jwt_token(value: Any) -> str:
         """Remove whitespace and accidental shell quotes around a JWT value."""
         token = str(value or "").strip()
@@ -253,33 +259,21 @@ class OopzConfig:
         )
         return get_client_signing_key()
 
-    @staticmethod
-    def _has_credentials(
-        *,
-        device_id: str,
-        person_uid: str,
-        jwt_token: str,
-    ) -> bool:
+    def has_credentials(self) -> bool:
         return all(
             str(value or "").strip()
-            for value in (device_id, person_uid, jwt_token)
+            for value in (self.device_id, self.person_uid, self.jwt_token)
         )
 
-    def has_credentials(self) -> bool:
-        return self._has_credentials(
-            device_id=self.device_id,
-            person_uid=self.person_uid,
-            jwt_token=self.jwt_token,
-        )
-
-    def ensure_credentials(self) -> None:
+    def ensure_credentials(self, *, renewable: bool = False) -> None:
+        """检查凭据是否齐全。``renewable`` 表示能自动续期，此时允许 token 已过期。"""
         if self.has_credentials():
             from oopz_sdk.exceptions import OopzAuthError
             from oopz_sdk.utils.jwt import jwt_expired
 
             # Allow a small clock skew so a slightly fast local clock does not
             # wrongly reject a token that the server still accepts.
-            if jwt_expired(self.jwt_token, leeway=self.JWT_EXPIRY_LEEWAY_SECONDS):
+            if not renewable and jwt_expired(self.jwt_token, leeway=self.JWT_EXPIRY_LEEWAY_SECONDS):
                 raise OopzAuthError(
                     "JWT token has expired. Update OOPZ_JWT_TOKEN or log in again before starting the client."
                 )
@@ -294,192 +288,6 @@ class OopzConfig:
             "before creating clients."
         )
 
-    @staticmethod
-    def _normalize_login_method(method: str) -> str:
-        normalized = str(method or "auto").strip().lower().replace("-", "_")
-        if normalized not in {"auto", "credentials", "password", "password_api", "password_browser"}:
-            raise ValueError(
-                "login.method must be one of: auto, credentials, password, "
-                "password_api, password_browser"
-            )
-        return normalized
-
-    @staticmethod
-    def _build_password_kwargs(
-        *,
-        headful_env: str,
-        headless: bool | None,
-        browser_data_dir: str | None,
-        chromium_executable_path: str | None,
-        timeout: float | None,
-        proxy: ProxyConfig | dict[str, Any] | str | None,
-    ) -> dict[str, Any]:
-        from oopz_sdk.auth.password_login import truthy_env
-
-        kwargs: dict[str, Any] = {
-            "headless": headless
-            if headless is not None
-            else not truthy_env(os.environ.get(headful_env))
-        }
-        if browser_data_dir:
-            kwargs["browser_data_dir"] = browser_data_dir
-        if chromium_executable_path:
-            kwargs["chromium_executable_path"] = chromium_executable_path
-        if timeout is not None:
-            kwargs["timeout"] = timeout
-        if proxy is not None:
-            kwargs["proxy"] = proxy
-        return kwargs
-
-    @classmethod
-    def _credentials_mapping(
-        cls,
-        *,
-        device_id: str,
-        person_uid: str,
-        jwt_token: str,
-        private_key: Any = None,
-        app_version: str = "",
-    ) -> dict[str, Any]:
-        signing_key = private_key
-        if cls._is_missing_private_key(signing_key):
-            signing_key = cls._fallback_private_key()
-
-        return {
-            "device_id": str(device_id or "").strip(),
-            "person_uid": str(person_uid or "").strip(),
-            "jwt_token": str(jwt_token or "").strip(),
-            "private_key": signing_key,
-            "app_version": str(app_version or "").strip(),
-        }
-
-    @classmethod
-    async def _resolve_login_credentials(
-        cls,
-        *,
-        method: str,
-        device_id: str = "",
-        person_uid: str = "",
-        jwt_token: str = "",
-        private_key: Any = None,
-        app_version: str = "",
-        phone: str = "",
-        password: str = "",
-        headful_env: str = "OOPZ_LOGIN_HEADFUL",
-        headless: bool | None = None,
-        browser_data_dir: str | None = None,
-        chromium_executable_path: str | None = None,
-        timeout: float | None = None,
-        proxy: ProxyConfig | dict[str, Any] | str | None = None,
-    ) -> Any:
-        from oopz_sdk.auth import OopzLoginCredentials
-        from oopz_sdk.auth import password_login as password_login_module
-
-        method = cls._normalize_login_method(method)
-
-        if method == "credentials":
-            if not cls._has_credentials(
-                device_id=device_id,
-                person_uid=person_uid,
-                jwt_token=jwt_token,
-            ):
-                raise ValueError(
-                    "login.method='credentials' requires device_id/person_uid/jwt_token."
-                )
-
-            return OopzLoginCredentials.from_mapping(
-                cls._credentials_mapping(
-                    device_id=device_id,
-                    person_uid=person_uid,
-                    jwt_token=jwt_token,
-                    private_key=private_key,
-                    app_version=app_version,
-                )
-            )
-
-        if method in ("password", "password_api"):
-            # 密码登录统一走纯 API 入口（不再自动回退浏览器）；浏览器登录仅在显式
-            # method="password_browser" 时进行。
-            return await password_login_module.login_with_password(
-                cls._require_non_empty(phone, "phone"),
-                str(password or ""),
-                device_id=str(device_id or "") or None,
-                timeout=timeout if timeout is not None else 20,
-            )
-
-        if method == "password_browser":
-            return await password_login_module.login_with_playwright_password(
-                cls._require_non_empty(phone, "phone"),
-                str(password or ""),
-                **cls._build_password_kwargs(
-                    headful_env=headful_env,
-                    headless=headless,
-                    browser_data_dir=browser_data_dir,
-                    chromium_executable_path=chromium_executable_path,
-                    timeout=timeout,
-                    proxy=proxy,
-                ),
-            )
-
-        if cls._has_credentials(
-            device_id=device_id,
-            person_uid=person_uid,
-            jwt_token=jwt_token,
-        ):
-            return OopzLoginCredentials.from_mapping(
-                cls._credentials_mapping(
-                    device_id=device_id,
-                    person_uid=person_uid,
-                    jwt_token=jwt_token,
-                    private_key=private_key,
-                    app_version=app_version,
-                )
-            )
-
-        if str(phone or "").strip() and str(password or ""):
-            return await password_login_module.login_with_password(
-                cls._require_non_empty(phone, "phone"),
-                str(password or ""),
-                device_id=str(device_id or "") or None,
-                timeout=timeout if timeout is not None else 20,
-            )
-
-        raise ValueError(
-            "No valid login configuration found. Provide device_id/person_uid/jwt_token "
-            "or phone/password."
-        )
-
-    @classmethod
-    async def _build_config_from_login(
-        cls,
-        *,
-        overrides: dict[str, Any] | None = None,
-        **login_kwargs: Any,
-    ) -> "OopzConfig":
-        credentials = await cls._resolve_login_credentials(**login_kwargs)
-
-        values: dict[str, Any] = {
-            "device_id": credentials.device_id,
-            "person_uid": credentials.person_uid,
-            "jwt_token": credentials.jwt_token,
-            "private_key": credentials.private_key_pem,
-        }
-        if credentials.app_version:
-            values["app_version"] = credentials.app_version
-
-        values.update(overrides or {})
-        config = cls(**values)
-        config._configure_auth_relogin(
-            method=login_kwargs.get("method", "auto"),
-            phone=login_kwargs.get("phone", ""),
-            password=login_kwargs.get("password", ""),
-            device_id=login_kwargs.get("device_id", ""),
-            person_uid=login_kwargs.get("person_uid", ""),
-            jwt_token=login_kwargs.get("jwt_token", ""),
-            timeout=login_kwargs.get("timeout"),
-        )
-        return config
-
     def _apply_login_credentials(
         self,
         credentials: Any,
@@ -492,52 +300,7 @@ class OopzConfig:
         if self.has_credentials() and self._is_missing_private_key(self.private_key):
             self.private_key = self._fallback_private_key()
 
-        if credentials.app_version:
-            self.app_version = credentials.app_version
-
         return self
-
-    def _configure_auth_relogin(
-        self,
-        *,
-        method: str,
-        phone: str,
-        password: str,
-        device_id: str,
-        person_uid: str,
-        jwt_token: str,
-        timeout: float | None,
-    ) -> None:
-        """Remember how to obtain the next credential set after password login."""
-        normalized = self._normalize_login_method(method)
-        password_login = normalized in {"password", "password_api"}
-        if normalized == "auto":
-            password_login = not self._has_credentials(
-                device_id=device_id,
-                person_uid=person_uid,
-                jwt_token=jwt_token,
-            ) and bool(str(phone or "").strip() and str(password or ""))
-
-        if not password_login:
-            self._auth_relogin = None
-            return
-
-        login_phone = str(phone or "").strip()
-        login_password = str(password or "")
-        login_timeout = timeout if timeout is not None else 20
-
-        async def _relogin():
-            from oopz_sdk.auth.api_password_login import login_with_api_password
-
-            return await asyncio.to_thread(
-                login_with_api_password,
-                login_phone,
-                login_password,
-                device_id=self.device_id or None,
-                timeout=login_timeout,
-            )
-
-        self._auth_relogin = _relogin
 
     def _get_auth_relogin(self) -> Any:
         return self._auth_relogin
@@ -566,80 +329,25 @@ class OopzConfig:
         prefix: str = "OOPZ_",
         **overrides: Any,
     ) -> "OopzConfig":
-        method = cls._normalize_login_method(os.environ.get("OOPZ_LOGIN_METHOD", "auto"))
+        """从环境变量创建配置并登录，关键字参数优先于环境变量。"""
+        from oopz_sdk.auth.login import login_config
 
-        # 线路环境变量适用于凭据登录与密码登录，显式参数仍具有更高优先级。
-        route_overrides = {
-            field: os.environ[f"{prefix}{suffix}"].strip()
-            for field, suffix in (("base_url", "BASE_URL"), ("ws_url", "WS_URL"))
-            if os.environ.get(f"{prefix}{suffix}", "").strip()
+        login = {
+            key: overrides.pop(key, None) or os.environ.get(prefix + name, "")
+            for key, name in _LOGIN_ENV.items()
         }
-        route_overrides.update(overrides)
-        overrides = route_overrides
+        for key, name in _ROUTE_ENV.items():
+            value = os.environ.get(prefix + name, "").strip()
+            if value:
+                overrides.setdefault(key, value)
 
-        device_id = os.environ.get(f"{prefix}DEVICE_ID", "")
-        person_uid = os.environ.get(f"{prefix}PERSON_UID", "")
-        jwt_token = os.environ.get(f"{prefix}JWT_TOKEN", "")
-        private_key = os.environ.get(f"{prefix}PRIVATE_KEY", "")
-        app_version = os.environ.get(f"{prefix}APP_VERSION", "").strip()
-
-        phone = os.environ.get(f"{prefix}LOGIN_PHONE", "").strip()
-        password = os.environ.get(f"{prefix}LOGIN_PASSWORD", "")
-
-        has_any_credential_value = any(
-            str(value or "").strip()
-            for value in (device_id, person_uid, jwt_token, private_key)
+        config = cls(**overrides)
+        await login_config(
+            config,
+            names={key: prefix + name for key, name in _LOGIN_ENV.items()},
+            **login,
         )
-
-        if method in {"auto", "credentials"} and cls._has_credentials(
-            device_id=device_id,
-            person_uid=person_uid,
-            jwt_token=jwt_token,
-        ):
-            values: dict[str, Any] = {
-                "device_id": cls._require_env(f"{prefix}DEVICE_ID"),
-                "person_uid": cls._require_env(f"{prefix}PERSON_UID"),
-                "jwt_token": cls._require_env(f"{prefix}JWT_TOKEN"),
-            }
-
-            if private_key.strip():
-                values["private_key"] = cls._require_env(
-                    f"{prefix}PRIVATE_KEY",
-                    strip=False,
-                )
-
-            if app_version:
-                values["app_version"] = app_version
-
-            values.update(overrides)
-            return cls(**values)
-
-        if method == "credentials":
-            raise ValueError(
-                "OOPZ credentials are incomplete. "
-                f"Set {prefix}DEVICE_ID, {prefix}PERSON_UID, and {prefix}JWT_TOKEN. "
-                f"{prefix}PRIVATE_KEY is optional."
-            )
-
-        if method == "auto" and has_any_credential_value and not phone and not password:
-            raise ValueError(
-                "Partial OOPZ credentials found. "
-                f"Set {prefix}DEVICE_ID, {prefix}PERSON_UID, and {prefix}JWT_TOKEN, "
-                "or provide OOPZ_LOGIN_PHONE/OOPZ_LOGIN_PASSWORD."
-            )
-
-        return await cls._build_config_from_login(
-            method=method,
-            device_id=device_id,
-            person_uid=person_uid,
-            jwt_token=jwt_token,
-            private_key=private_key,
-            app_version=app_version,
-            phone=phone,
-            password=password,
-            headful_env="OOPZ_LOGIN_HEADFUL",
-            overrides=overrides,
-        )
+        return config
 
     @classmethod
     def from_env(
@@ -664,41 +372,24 @@ class OopzConfig:
         private_key: Any = None,
         method: str = "auto",
         app_version: str = "",
-        headful_env: str = "OOPZ_LOGIN_HEADFUL",
-        headless: bool | None = None,
-        browser_data_dir: str | None = None,
-        chromium_executable_path: str | None = None,
         timeout: float | None = None,
-        proxy: ProxyConfig | dict[str, Any] | str | None = None,
+        proxy: ProxyConfig | str | None = None,
     ) -> "OopzConfig":
-        resolved_device_id = device_id or self.device_id
-        resolved_person_uid = person_uid or self.person_uid
-        resolved_jwt_token = jwt_token or self.jwt_token
-        credentials = await type(self)._resolve_login_credentials(
+        """登录并写入当前配置，返回配置本身。规则见 ``oopz_sdk.auth.login``。"""
+        from oopz_sdk.auth.login import login_config
+
+        await login_config(
+            self,
             method=method,
-            device_id=resolved_device_id,
-            person_uid=resolved_person_uid,
-            jwt_token=resolved_jwt_token,
-            private_key=private_key if private_key is not None else self.private_key,
-            app_version=app_version or self.app_version,
             phone=phone,
             password=password,
-            headful_env=headful_env,
-            headless=headless,
-            browser_data_dir=browser_data_dir,
-            chromium_executable_path=chromium_executable_path,
+            device_id=device_id,
+            person_uid=person_uid,
+            jwt_token=jwt_token,
+            private_key=private_key,
+            app_version=app_version,
             timeout=timeout,
             proxy=proxy,
-        )
-        self._apply_login_credentials(credentials)
-        self._configure_auth_relogin(
-            method=method,
-            phone=phone,
-            password=password,
-            device_id=resolved_device_id,
-            person_uid=resolved_person_uid,
-            jwt_token=resolved_jwt_token,
-            timeout=timeout,
         )
         return self
 
@@ -713,12 +404,8 @@ class OopzConfig:
         private_key: Any = None,
         method: str = "auto",
         app_version: str = "",
-        headful_env: str = "OOPZ_LOGIN_HEADFUL",
-        headless: bool | None = None,
-        browser_data_dir: str | None = None,
-        chromium_executable_path: str | None = None,
         timeout: float | None = None,
-        proxy: ProxyConfig | dict[str, Any] | str | None = None,
+        proxy: ProxyConfig | str | None = None,
     ) -> "OopzConfig":
         return type(self)._run_coroutine_sync(
             self.login_async(
@@ -730,10 +417,6 @@ class OopzConfig:
                 private_key=private_key,
                 method=method,
                 app_version=app_version,
-                headful_env=headful_env,
-                headless=headless,
-                browser_data_dir=browser_data_dir,
-                chromium_executable_path=chromium_executable_path,
                 timeout=timeout,
                 proxy=proxy,
             ),
@@ -742,39 +425,15 @@ class OopzConfig:
         )
 
     @classmethod
-    async def _from_password_impl(
-        cls,
-        phone: str,
-        password: str,
-        *,
-        headful_env: str = "OOPZ_LOGIN_HEADFUL",
-        headless: bool | None = None,
-        **kwargs: Any,
-    ) -> "OopzConfig":
-        config_overrides = dict(kwargs.pop("config_overrides", {}) or {})
-        config = cls(**config_overrides)
-
-        return await config.login_async(
-            method="password",
-            phone=cls._require_non_empty(phone, "phone"),
-            password=str(password or ""),
-            headful_env=headful_env,
-            headless=headless,
-            browser_data_dir=kwargs.pop("browser_data_dir", None),
-            chromium_executable_path=kwargs.pop("chromium_executable_path", None),
-            timeout=kwargs.pop("timeout", None),
-            proxy=kwargs.pop("proxy", None),
-            **kwargs,
-        )
+    async def _from_password_impl(cls, phone: str, password: str, **kwargs: Any) -> "OopzConfig":
+        config = cls(**(kwargs.pop("config_overrides", None) or {}))
+        return await config.login_async(method="password", phone=phone, password=password, **kwargs)
 
     @classmethod
     async def from_password(
         cls,
         phone: str,
         password: str,
-        *,
-        headful_env: str = "OOPZ_LOGIN_HEADFUL",
-        headless: bool | None = None,
         **kwargs: Any,
     ) -> "OopzConfig":
         warnings.warn(
@@ -783,13 +442,7 @@ class OopzConfig:
             DeprecationWarning,
             stacklevel=2,
         )
-        return await cls._from_password_impl(
-            phone,
-            password,
-            headful_env=headful_env,
-            headless=headless,
-            **kwargs,
-        )
+        return await cls._from_password_impl(phone, password, **kwargs)
 
     @classmethod
     async def from_password_env(
@@ -797,8 +450,6 @@ class OopzConfig:
         *,
         phone_env: str = "OOPZ_LOGIN_PHONE",
         password_env: str = "OOPZ_LOGIN_PASSWORD",
-        headful_env: str = "OOPZ_LOGIN_HEADFUL",
-        headless: bool | None = None,
         **kwargs: Any,
     ) -> "OopzConfig":
         warnings.warn(
@@ -810,8 +461,6 @@ class OopzConfig:
         return await cls._from_password_impl(
             cls._require_env(phone_env),
             cls._require_env(password_env, strip=False),
-            headful_env=headful_env,
-            headless=headless,
             **kwargs,
         )
 
@@ -828,8 +477,6 @@ class OopzConfig:
             cls._from_password_impl(
                 cls._require_env(kwargs.pop("phone_env", "OOPZ_LOGIN_PHONE")),
                 cls._require_env(kwargs.pop("password_env", "OOPZ_LOGIN_PASSWORD"), strip=False),
-                headful_env=kwargs.pop("headful_env", "OOPZ_LOGIN_HEADFUL"),
-                headless=kwargs.pop("headless", None),
                 **kwargs,
             ),
             sync_api="OopzConfig.from_password_env_sync()",

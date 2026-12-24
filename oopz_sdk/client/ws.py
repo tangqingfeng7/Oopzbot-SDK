@@ -64,7 +64,7 @@ class OopzWSClient:
         on_reconnect: Optional[Callable[[], Awaitable[None]]] = None,
         auth_manager=None,
     ):
-        config.ensure_credentials()
+        config.ensure_credentials(renewable=auth_manager is not None and auth_manager.can_refresh)
         self.config = config
         self.on_message = on_message
         self.on_open = on_open

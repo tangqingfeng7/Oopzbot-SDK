@@ -9,7 +9,6 @@ import time
 
 import pytest
 
-import oopz_sdk.auth.api_password_login as api_password_login_module
 import oopz_sdk.auth.password_login as password_login_module
 from oopz_sdk import (
     OopzConfig,
@@ -19,6 +18,7 @@ from oopz_sdk import (
     load_credentials_json,
     save_credentials_json,
 )
+from oopz_sdk.config.constants import DEFAULT_APP_VERSION
 from oopz_sdk.exceptions import OopzPasswordLoginError as OopzPasswordLoginErrorFromExceptions
 
 
@@ -118,7 +118,6 @@ def test_require_env_returns_value_and_respects_strip(monkeypatch) -> None:
 def test_oopz_config_from_password_env(monkeypatch) -> None:
     monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-1")
     monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-1")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
     calls = {}
 
     async def fake_login_with_password(phone, password, **kwargs):
@@ -130,7 +129,6 @@ def test_oopz_config_from_password_env(monkeypatch) -> None:
             person_uid="person-1",
             jwt_token="token",
             private_key_pem="pem",
-            app_version="70000",
         )
 
     monkeypatch.setattr(password_login_module, "login_with_password", fake_login_with_password)
@@ -138,7 +136,6 @@ def test_oopz_config_from_password_env(monkeypatch) -> None:
     with pytest.warns(DeprecationWarning, match="from_password_env\\(\\) is deprecated"):
         config = asyncio.run(
             OopzConfig.from_password_env(
-                headless=False,
                 timeout=12,
                 config_overrides={"base_url": "https://example.test"},
             )
@@ -147,20 +144,18 @@ def test_oopz_config_from_password_env(monkeypatch) -> None:
     assert calls == {
         "phone": "phone-1",
         "password": "password-1",
-        "kwargs": {"device_id": None, "timeout": 12},
+        "kwargs": {"device_id": None, "timeout": 12, "proxy": ProxyConfig(), "app_version": DEFAULT_APP_VERSION},
     }
     assert config.device_id == "device-1"
     assert config.person_uid == "person-1"
     assert config.jwt_token == "token"
     assert config.private_key == "pem"
-    assert config.app_version == "70000"
     assert config.base_url == "https://example.test"
 
 
 def test_oopz_config_from_password_env_accepts_custom_env_names(monkeypatch) -> None:
     monkeypatch.setenv("BOT_ACCOUNT", "phone-2")
     monkeypatch.setenv("BOT_PASSWORD", "password-2")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
     calls = {}
 
     async def fake_login_with_password(phone, password, **kwargs):
@@ -181,14 +176,13 @@ def test_oopz_config_from_password_env_accepts_custom_env_names(monkeypatch) -> 
             OopzConfig.from_password_env(
                 phone_env="BOT_ACCOUNT",
                 password_env="BOT_PASSWORD",
-                browser_data_dir=".oopz_sdk_login_profile",
             )
         )
 
     assert calls == {
         "phone": "phone-2",
         "password": "password-2",
-        "kwargs": {"device_id": None, "timeout": 20},
+        "kwargs": {"device_id": None, "timeout": 20, "proxy": ProxyConfig(), "app_version": DEFAULT_APP_VERSION},
     }
     assert config.device_id == "device-2"
     assert config.person_uid == "person-2"
@@ -218,7 +212,6 @@ def test_oopz_config_from_password_env_requires_password_before_login(monkeypatc
 def test_oopz_config_from_password_env_sync(monkeypatch) -> None:
     monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-1")
     monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-1")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
 
     async def fake_login_with_password(phone, password, **kwargs):
         return OopzLoginCredentials(
@@ -255,44 +248,7 @@ def test_oopz_config_login_auto_prefers_credentials() -> None:
     assert config.base_url == "https://gateway.oopz.cn"
 
 
-def test_oopz_config_login_manual_password_browser(monkeypatch) -> None:
-    calls = {}
-
-    async def fake_login_with_playwright_password(phone, password, **kwargs):
-        calls["phone"] = phone
-        calls["password"] = password
-        calls["kwargs"] = kwargs
-        return OopzLoginCredentials(
-            device_id="device-browser",
-            person_uid="person-browser",
-            jwt_token="token-browser",
-            private_key_pem="pem-browser",
-        )
-
-    monkeypatch.setattr(password_login_module, "login_with_playwright_password", fake_login_with_playwright_password)
-
-    config = OopzConfig().login(
-        method="password_browser",
-        phone="phone-3",
-        password="password-3",
-        headless=False,
-        browser_data_dir=".browser-profile",
-        timeout=33,
-    )
-
-    assert calls == {
-        "phone": "phone-3",
-        "password": "password-3",
-        "kwargs": {"headless": False, "browser_data_dir": ".browser-profile", "timeout": 33},
-    }
-    assert config.device_id == "device-browser"
-    assert config.person_uid == "person-browser"
-    assert config.jwt_token == "token-browser"
-    assert config.private_key == "pem-browser"
-
-
-def test_login_with_password_is_api_only(monkeypatch) -> None:
-    """统一密码登录入口只走 API，不会触碰浏览器登录。"""
+def test_login_with_password_forwards_arguments(monkeypatch) -> None:
     import oopz_sdk.auth.api_password_login as api_module
 
     creds = OopzLoginCredentials(
@@ -303,23 +259,15 @@ def test_login_with_password_is_api_only(monkeypatch) -> None:
     )
     api_calls = {}
 
-    def fake_api_login(phone, password, *, device_id=None, timeout=20):
-        api_calls.update(
-            phone=phone, password=password, device_id=device_id, timeout=timeout
-        )
+    def fake_api_login(phone, password, **kwargs):
+        api_calls.update(phone=phone, password=password, **kwargs)
         return creds
 
-    async def fail_browser(*args, **kwargs):
-        raise AssertionError("纯 API 登录入口不应回退浏览器")
-
     monkeypatch.setattr(api_module, "login_with_api_password", fake_api_login)
-    monkeypatch.setattr(
-        password_login_module, "login_with_playwright_password", fail_browser
-    )
 
     result = asyncio.run(
         password_login_module.login_with_password(
-            "phone-x", "pass-x", device_id="dev-keep", timeout=12
+            "phone-x", "pass-x", device_id="dev-keep", timeout=12, proxy="http://proxy", app_version="70001"
         )
     )
 
@@ -329,26 +277,9 @@ def test_login_with_password_is_api_only(monkeypatch) -> None:
         "password": "pass-x",
         "device_id": "dev-keep",
         "timeout": 12,
+        "proxy": "http://proxy",
+        "app_version": "70001",
     }
-
-
-def test_login_with_password_does_not_fallback_to_browser_on_error(monkeypatch) -> None:
-    """API 登录失败时按真实原因抛出，不再静默回退浏览器。"""
-    import oopz_sdk.auth.api_password_login as api_module
-
-    def fake_api_login(phone, password, *, device_id=None, timeout=20):
-        raise OopzPasswordLoginError("密码错误", code=401)
-
-    async def fail_browser(*args, **kwargs):
-        raise AssertionError("失败时不应回退浏览器")
-
-    monkeypatch.setattr(api_module, "login_with_api_password", fake_api_login)
-    monkeypatch.setattr(
-        password_login_module, "login_with_playwright_password", fail_browser
-    )
-
-    with pytest.raises(OopzPasswordLoginError, match="密码错误"):
-        asyncio.run(password_login_module.login_with_password("phone-x", "pass-x"))
 
 
 def test_oopz_config_login_is_more_direct_entrypoint(monkeypatch) -> None:
@@ -363,7 +294,6 @@ def test_oopz_config_login_is_more_direct_entrypoint(monkeypatch) -> None:
             person_uid="person-direct",
             jwt_token="token-direct",
             private_key_pem="pem-direct",
-            app_version="79999",
         )
 
     monkeypatch.setattr(password_login_module, "login_with_password", fake_login_with_password)
@@ -372,20 +302,17 @@ def test_oopz_config_login_is_more_direct_entrypoint(monkeypatch) -> None:
         method="auto",
         phone="13800138000",
         password="your-password",
-        headless=False,
     )
 
-    # 密码登录已收敛为纯 API 入口：浏览器参数(headless)不再透传，只剩 API 相关 kwargs。
     assert calls == {
         "phone": "13800138000",
         "password": "your-password",
-        "kwargs": {"device_id": None, "timeout": 20},
+        "kwargs": {"device_id": None, "timeout": 20, "proxy": ProxyConfig(), "app_version": DEFAULT_APP_VERSION},
     }
     assert config.device_id == "device-direct"
     assert config.person_uid == "person-direct"
     assert config.jwt_token == "token-direct"
     assert config.private_key == "pem-direct"
-    assert config.app_version == "79999"
 
 
 def test_oopz_config_login_async_can_be_awaited(monkeypatch) -> None:
@@ -405,40 +332,32 @@ def test_oopz_config_login_async_can_be_awaited(monkeypatch) -> None:
     assert config._get_auth_relogin() is not None
 
 
-def test_password_relogin_uses_current_device_and_login_timeout(monkeypatch) -> None:
-    calls = {}
+def test_password_relogin_uses_current_device_and_login_options(monkeypatch) -> None:
+    calls = []
 
-    async def fake_initial_login(phone, password, **kwargs):
+    async def fake_login(phone, password, **kwargs):
+        calls.append((phone, password, kwargs))
         return OopzLoginCredentials(
-            device_id="device-initial",
-            person_uid="person-initial",
-            jwt_token="token-initial",
-            private_key_pem="pem-initial",
+            device_id="device-issued",
+            person_uid="person",
+            jwt_token=f"token-{len(calls)}",
+            private_key_pem="pem",
         )
 
-    def fake_api_relogin(phone, password, **kwargs):
-        calls.update(phone=phone, password=password, kwargs=kwargs)
-        return OopzLoginCredentials(
-            device_id="device-refreshed",
-            person_uid="person-refreshed",
-            jwt_token="token-refreshed",
-            private_key_pem="pem-refreshed",
-        )
-
-    monkeypatch.setattr(password_login_module, "login_with_password", fake_initial_login)
-    monkeypatch.setattr(api_password_login_module, "login_with_api_password", fake_api_relogin)
+    monkeypatch.setattr(password_login_module, "login_with_password", fake_login)
 
     config = asyncio.run(
-        OopzConfig().login_async(phone="13800138000", password="pw", timeout=7)
+        OopzConfig().login_async(phone="13800138000", password="pw", timeout=7, proxy="http://proxy")
     )
     credentials = asyncio.run(config._get_auth_relogin()())
 
-    assert credentials.jwt_token == "token-refreshed"
-    assert calls == {
-        "phone": "13800138000",
-        "password": "pw",
-        "kwargs": {"device_id": "device-initial", "timeout": 7},
-    }
+    assert credentials.jwt_token == "token-2"
+    assert calls == [
+        ("13800138000", "pw", {
+            "device_id": device_id, "timeout": 7, "proxy": "http://proxy", "app_version": DEFAULT_APP_VERSION,
+        })
+        for device_id in (None, "device-issued")
+    ]
 
 
 def test_credentials_login_has_no_automatic_relogin() -> None:
@@ -555,7 +474,6 @@ def test_oopz_config_from_env_auto_uses_password_login_when_credentials_absent(m
     monkeypatch.delenv("OOPZ_PRIVATE_KEY", raising=False)
     monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-auto")
     monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-auto")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
     calls = {}
 
     async def fake_login_with_password(phone, password, **kwargs):
@@ -576,7 +494,7 @@ def test_oopz_config_from_env_auto_uses_password_login_when_credentials_absent(m
     assert calls == {
         "phone": "phone-auto",
         "password": "password-auto",
-        "kwargs": {"device_id": None, "timeout": 20},
+        "kwargs": {"device_id": None, "timeout": 20, "proxy": ProxyConfig(), "app_version": DEFAULT_APP_VERSION},
     }
     assert config.device_id == "device-auto"
     assert config.person_uid == "person-auto"
@@ -592,7 +510,6 @@ def test_oopz_config_from_env_async_uses_password_login_when_credentials_absent(
     monkeypatch.delenv("OOPZ_PRIVATE_KEY", raising=False)
     monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-async")
     monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-async")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
     calls = {}
 
     async def fake_login_with_password(phone, password, **kwargs):
@@ -613,7 +530,7 @@ def test_oopz_config_from_env_async_uses_password_login_when_credentials_absent(
     assert calls == {
         "phone": "phone-async",
         "password": "password-async",
-        "kwargs": {"device_id": None, "timeout": 20},
+        "kwargs": {"device_id": None, "timeout": 20, "proxy": ProxyConfig(), "app_version": DEFAULT_APP_VERSION},
     }
     assert config.device_id == "device-async"
     assert config.base_url == "https://example.async"
@@ -626,7 +543,6 @@ def test_oopz_config_from_env_works_inside_running_event_loop(monkeypatch) -> No
     monkeypatch.delenv("OOPZ_PRIVATE_KEY", raising=False)
     monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-loop")
     monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-loop")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
 
     async def fake_login_with_password(phone, password, **kwargs):
         return OopzLoginCredentials(
@@ -648,35 +564,6 @@ def test_oopz_config_from_env_works_inside_running_event_loop(monkeypatch) -> No
         asyncio.run(run_from_env())
 
 
-def test_oopz_config_from_env_respects_manual_login_method(monkeypatch) -> None:
-    monkeypatch.setenv("OOPZ_LOGIN_METHOD", "password_browser")
-    monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-manual")
-    monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-manual")
-    calls = {}
-
-    async def fake_login_with_playwright_password(phone, password, **kwargs):
-        calls["phone"] = phone
-        calls["password"] = password
-        calls["kwargs"] = kwargs
-        return OopzLoginCredentials(
-            device_id="device-manual",
-            person_uid="person-manual",
-            jwt_token="token-manual",
-            private_key_pem="pem-manual",
-        )
-
-    monkeypatch.setattr(password_login_module, "login_with_playwright_password", fake_login_with_playwright_password)
-
-    config = OopzConfig.from_env()
-
-    assert calls == {
-        "phone": "phone-manual",
-        "password": "password-manual",
-        "kwargs": {"headless": True},
-    }
-    assert config.device_id == "device-manual"
-
-
 def test_save_and_load_credentials_json_round_trip(tmp_path) -> None:
     path = tmp_path / "oopz_credentials.json"
     credentials = OopzLoginCredentials(
@@ -693,22 +580,28 @@ def test_save_and_load_credentials_json_round_trip(tmp_path) -> None:
     assert loaded.to_dict() == credentials.to_dict()
 
 
-def test_login_credentials_from_env(monkeypatch) -> None:
-    monkeypatch.setenv("OOPZ_DEVICE_ID", "device-1")
-    monkeypatch.setenv("OOPZ_PERSON_UID", "person-1")
-    monkeypatch.setenv("OOPZ_JWT_TOKEN", "token")
-    monkeypatch.setenv("OOPZ_PRIVATE_KEY", "pem")
-    monkeypatch.setenv("OOPZ_APP_VERSION", "70000")
-
-    credentials = OopzLoginCredentials.from_env()
-
-    assert credentials.to_env() == {
+def test_credentials_env_round_trip(monkeypatch) -> None:
+    credentials = OopzLoginCredentials(
+        device_id="device-1",
+        person_uid="person-1",
+        jwt_token="token",
+        private_key_pem="pem",
+        app_version="70000",
+    )
+    env = credentials.to_env()
+    assert env == {
         "OOPZ_DEVICE_ID": "device-1",
         "OOPZ_PERSON_UID": "person-1",
         "OOPZ_JWT_TOKEN": "token",
         "OOPZ_PRIVATE_KEY": "pem",
         "OOPZ_APP_VERSION": "70000",
     }
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = OopzConfig.from_env()
+    assert (config.device_id, config.person_uid, config.jwt_token) == ("device-1", "person-1", "token")
+    assert (config.private_key, config.app_version) == ("pem", "70000")
 
 
 def test_masked_credentials_do_not_expose_full_secret() -> None:
@@ -746,33 +639,21 @@ def test_cli_env_lines_preserve_multiline_private_key() -> None:
     assert "export OOPZ_PRIVATE_KEY='-----BEGIN PRIVATE KEY-----\nkey-line\n-----END PRIVATE KEY-----'" in bash
 
 
-@pytest.mark.parametrize(
-    ("extra", "expected"),
-    [
-        ([], ("api", 20)),
-        (["--timeout", "5"], ("api", 5)),
-        (["--browser"], ("browser", 90)),
-        (["--headful"], ("browser", 90)),
-        (["--proxy", "http://127.0.0.1:7890"], ("browser", 90)),
-    ],
-)
-def test_cli_uses_api_login_unless_browser_requested(monkeypatch, capsys, extra, expected) -> None:
+def test_cli_forwards_timeout_and_proxy(monkeypatch, capsys) -> None:
     calls = []
 
-    def fake(kind):
-        def login(phone, password, *, timeout, **kwargs):
-            calls.append((kind, timeout))
-            return OopzLoginCredentials(
-                device_id="device-1", person_uid="person-1", jwt_token="token", private_key_pem="key"
-            )
+    def login(phone, password, **kwargs):
+        calls.append(kwargs)
+        return OopzLoginCredentials(
+            device_id="device-1", person_uid="person-1", jwt_token="token", private_key_pem="key"
+        )
 
-        return login
+    monkeypatch.setattr(password_login_module, "login_with_password_sync", login)
 
-    monkeypatch.setattr(password_login_module, "login_with_password_sync", fake("api"))
-    monkeypatch.setattr(password_login_module, "login_with_playwright_password_sync", fake("browser"))
-
-    assert password_login_module.main(["--phone", "1", "--password", "p", *extra]) == 0
-    assert calls == [expected]
+    base = ["--phone", "1", "--password", "p"]
+    assert password_login_module.main(base) == 0
+    assert password_login_module.main([*base, "--timeout", "5", "--proxy", "http://proxy"]) == 0
+    assert calls == [{"timeout": 20, "proxy": None}, {"timeout": 5, "proxy": "http://proxy"}]
 
 
 # ---------------------------------------------------------------------------
@@ -812,7 +693,6 @@ def test_credentials_repr_does_not_leak_secrets() -> None:
 def test_oopz_config_from_password_env_does_not_strip_password(monkeypatch) -> None:
     monkeypatch.setenv("OOPZ_LOGIN_PHONE", " phone-1 ")
     monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "  spaced-pass\n")
-    monkeypatch.delenv("OOPZ_LOGIN_HEADFUL", raising=False)
     captured = {}
 
     async def fake_login_with_password(phone, password, **kwargs):
@@ -832,210 +712,6 @@ def test_oopz_config_from_password_env_does_not_strip_password(monkeypatch) -> N
 
     assert captured["phone"] == "phone-1", "phone 应该被 strip"
     assert captured["password"] == "  spaced-pass\n", "password 不应被 strip"
-
-
-# ---------------------------------------------------------------------------
-# truthy_env / OOPZ_LOGIN_HEADFUL
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [
-        ("1", True),
-        ("true", True),
-        ("True", True),
-        ("YES", True),
-        ("on", True),
-        ("y", True),
-        ("0", False),
-        ("false", False),
-        ("no", False),
-        ("", False),
-        (None, False),
-        ("  true  ", True),
-    ],
-)
-def test_truthy_env(value, expected) -> None:
-    assert password_login_module.truthy_env(value) is expected
-
-
-def test_oopz_config_from_password_env_ignores_headful_env(monkeypatch) -> None:
-    # 0.14.0 起 from_password_env 走纯 API 登录，不再启动浏览器，
-    # OOPZ_LOGIN_HEADFUL 只对显式的 password_browser 登录生效。
-    monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-1")
-    monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-1")
-    monkeypatch.setenv("OOPZ_LOGIN_HEADFUL", "yes")
-    captured = {}
-
-    async def fake_login_with_password(phone, password, **kwargs):
-        captured["phone"] = phone
-        captured["kwargs"] = kwargs
-        return OopzLoginCredentials(
-            device_id="d",
-            person_uid="p",
-            jwt_token="t",
-            private_key_pem="pem",
-        )
-
-    monkeypatch.setattr(password_login_module, "login_with_password", fake_login_with_password)
-
-    with pytest.warns(DeprecationWarning, match=r"from_password_env\(\) is deprecated"):
-        config = asyncio.run(OopzConfig.from_password_env())
-
-    assert captured["phone"] == "phone-1"
-    assert "headless" not in captured["kwargs"]
-    assert config.device_id == "d"
-
-
-def test_oopz_config_from_password_env_ignores_explicit_headless(monkeypatch) -> None:
-    monkeypatch.setenv("OOPZ_LOGIN_PHONE", "phone-1")
-    monkeypatch.setenv("OOPZ_LOGIN_PASSWORD", "password-1")
-    monkeypatch.setenv("OOPZ_LOGIN_HEADFUL", "1")
-    captured = {}
-
-    async def fake_login_with_password(phone, password, **kwargs):
-        captured["phone"] = phone
-        captured["kwargs"] = kwargs
-        return OopzLoginCredentials(
-            device_id="d",
-            person_uid="p",
-            jwt_token="t",
-            private_key_pem="pem",
-        )
-
-    monkeypatch.setattr(password_login_module, "login_with_password", fake_login_with_password)
-
-    with pytest.warns(DeprecationWarning, match=r"from_password_env\(\) is deprecated"):
-        config = asyncio.run(OopzConfig.from_password_env(headless=True))
-
-    assert captured["phone"] == "phone-1"
-    assert "headless" not in captured["kwargs"]
-    assert config.device_id == "d"
-
-
-# ---------------------------------------------------------------------------
-# _safe_response_error / _extract_error_code
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "payload,expected_substr",
-    [
-        ({"status": False, "msg": "账号或密码错误"}, "账号或密码错误"),
-        ({"status": False, "message": "blocked"}, "blocked"),
-        ({"status": False, "data": {"message": "from-data"}}, "from-data"),
-        ({"status": False, "code": 4001}, "4001"),
-        ({"status": False, "data": {"code": 5001}}, "5001"),
-        ({"status": False}, "登录失败"),
-        (None, "登录接口返回异常"),
-        ("not-a-dict", "登录接口返回异常"),
-    ],
-)
-def test_safe_response_error(payload, expected_substr) -> None:
-    assert expected_substr in password_login_module._safe_response_error(payload)
-
-
-def test_safe_response_error_prefers_message_over_code() -> None:
-    payload = {"status": False, "code": 4001, "message": "human readable"}
-    assert password_login_module._safe_response_error(payload) == "human readable"
-
-
-def test_safe_response_error_with_only_code_includes_label() -> None:
-    payload = {"status": False, "code": 4001}
-    rendered = password_login_module._safe_response_error(payload)
-    # 应该是 "登录失败，错误码：4001" 这种带文案的形式，而不是裸的 "4001"
-    assert rendered != "4001"
-    assert "4001" in rendered
-
-
-def test_extract_error_code_handles_nested_data() -> None:
-    assert password_login_module._extract_error_code({"code": 100}) == 100
-    assert password_login_module._extract_error_code({"data": {"code": 200}}) == 200
-    assert password_login_module._extract_error_code({"code": ""}) is None
-    assert password_login_module._extract_error_code({}) is None
-    assert password_login_module._extract_error_code(None) is None
-
-
-# ---------------------------------------------------------------------------
-# _normalize_proxy
-# ---------------------------------------------------------------------------
-
-
-def test_normalize_proxy_none() -> None:
-    assert password_login_module._normalize_proxy(None) is None
-
-
-def test_normalize_proxy_str() -> None:
-    assert password_login_module._normalize_proxy("http://127.0.0.1:7890") == {
-        "server": "http://127.0.0.1:7890"
-    }
-    assert password_login_module._normalize_proxy("   ") is None
-
-
-def test_normalize_proxy_proxyconfig() -> None:
-    proxy = ProxyConfig(http="http://h", https="http://s", websocket="ws://w")
-    # 优先使用 https
-    assert password_login_module._normalize_proxy(proxy) == {"server": "http://s"}
-
-    proxy_http_only = ProxyConfig(http="http://only-http")
-    assert password_login_module._normalize_proxy(proxy_http_only) == {"server": "http://only-http"}
-
-    empty = ProxyConfig()
-    assert password_login_module._normalize_proxy(empty) is None
-
-
-def test_normalize_proxy_mapping() -> None:
-    assert password_login_module._normalize_proxy(
-        {"server": "http://s", "username": "u", "password": "p", "bypass": "*.example.com"}
-    ) == {"server": "http://s", "username": "u", "password": "p", "bypass": "*.example.com"}
-
-    # 兼容只给 http 字段
-    assert password_login_module._normalize_proxy({"http": "http://h"}) == {"server": "http://h"}
-
-    # 空字典 → None
-    assert password_login_module._normalize_proxy({}) is None
-
-
-# ---------------------------------------------------------------------------
-# 头部 / 登录 body / WebSocket 帧解析
-# ---------------------------------------------------------------------------
-
-
-def test_update_from_headers_fills_missing_fields_only() -> None:
-    credentials = {"person_uid": "existing", "device_id": None, "jwt_token": None}
-    headers = {
-        "oopz-person": "should-not-overwrite",
-        "oopz-device-id": "device-from-header",
-        "oopz-signature": "jwt-from-header",
-        "oopz-app-version-number": "70001",
-    }
-
-    password_login_module._update_from_headers(credentials, headers)
-
-    # 已有值不覆盖
-    assert credentials["person_uid"] == "existing"
-    assert credentials["device_id"] == "device-from-header"
-    assert credentials["jwt_token"] == "jwt-from-header"
-    # app_version 总是覆盖
-    assert credentials["app_version"] == "70001"
-
-
-def test_update_from_login_body_sets_device_id() -> None:
-    credentials = {"device_id": None}
-    password_login_module._update_from_login_body(
-        credentials, json.dumps({"deviceId": "device-from-body"})
-    )
-    assert credentials["device_id"] == "device-from-body"
-
-
-def test_update_from_login_body_handles_invalid_json() -> None:
-    credentials = {"device_id": None}
-    password_login_module._update_from_login_body(credentials, "not json")
-    assert credentials["device_id"] is None
-
-    password_login_module._update_from_login_body(credentials, None)
-    assert credentials["device_id"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -1062,32 +738,6 @@ def test_jwt_exp_info_for_expired_token() -> None:
 def test_jwt_exp_info_for_unparseable_token() -> None:
     info = password_login_module._jwt_exp_info("not-a-jwt")
     assert info == {"expires_at": "", "expires_in_seconds": None, "expired": False}
-
-
-# ---------------------------------------------------------------------------
-# _resolve_chromium_executable_path
-# ---------------------------------------------------------------------------
-
-
-def test_resolve_chromium_executable_path_returns_none_when_unset(monkeypatch) -> None:
-    monkeypatch.delenv("BOT_CHROMIUM_EXECUTABLE_PATH", raising=False)
-    monkeypatch.delenv("CHROME_BIN", raising=False)
-    assert password_login_module._resolve_chromium_executable_path(None) is None
-
-
-def test_resolve_chromium_executable_path_falls_back_when_path_missing(monkeypatch) -> None:
-    monkeypatch.delenv("BOT_CHROMIUM_EXECUTABLE_PATH", raising=False)
-    monkeypatch.delenv("CHROME_BIN", raising=False)
-    assert password_login_module._resolve_chromium_executable_path("/path/that/does/not/exist") is None
-
-
-def test_resolve_chromium_executable_path_returns_existing_path(tmp_path) -> None:
-    fake_exe = tmp_path / "chrome"
-    fake_exe.write_text("not really chromium")
-    assert (
-        password_login_module._resolve_chromium_executable_path(str(fake_exe))
-        == str(fake_exe)
-    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from oopz_sdk.auth.manager import AuthManager
 from oopz_sdk.auth.signer import Signer
 from oopz_sdk.config.settings import OopzConfig
 from oopz_sdk.services.area import AreaService
@@ -17,7 +18,7 @@ from oopz_sdk.transport.http import HttpTransport
 class OopzRESTClient:
     """REST 总入口，只负责共享连接和挂载各分类 service。"""
 
-    def __init__(self, config: OopzConfig, *, bot=None, cache=None, auth_manager=None):
+    def __init__(self, config: OopzConfig, *, bot=None, cache=None, auth_manager: AuthManager | None = None):
         # `bot` 是外部可选入参：当被 OopzBot 构造时会把自己传进来；
         # 纯 REST 场景下调用方不传，owner 就是 OopzRESTClient 自己。
         # 无论哪种情况，owner 都持有 messages/media/... 属性，可以供 service 间互相取用。
@@ -31,10 +32,14 @@ class OopzRESTClient:
                 "如果你在 v0.5 之前用过 OopzRESTClient(bot, config) 的老签名，请改成 "
                 "OopzRESTClient(config, bot=bot)。"
             )
-        config.ensure_credentials()
+        # OopzBot 传入与网关共用的实例，单独使用时按配置自带的续期能力创建。
+        self.auth = auth_manager if auth_manager is not None else AuthManager(
+            config, relogin=config._get_auth_relogin(),
+        )
+        config.ensure_credentials(renewable=self.auth.can_refresh)
         self.config = config
         self.signer = Signer(config)
-        self.transport = HttpTransport(config, self.signer, auth_manager=auth_manager)
+        self.transport = HttpTransport(config, self.signer, auth_manager=self.auth)
         owner = bot if bot is not None else self
         cache_store = cache if cache is not None else CacheStore(config)
         self.messages = Message(owner, config, self.transport, self.signer, cache_store)
@@ -48,6 +53,7 @@ class OopzRESTClient:
         self.general = General(owner, config, self.transport, self.signer, cache_store)
 
     async def start(self) -> None:
+        await self.auth.renew_before_start()
         await self.transport.start()
 
     async def close(self) -> None:

@@ -65,21 +65,20 @@ print(config.person_uid)
 
 不要把输出的真实 token、私钥或任何保存了这些内容的文件提交到仓库。
 
-## 浏览器登录（可选）
+走代理登录时加 `--proxy http://127.0.0.1:7890`。
 
-API 登录遇到验证码或风控时，可以改用浏览器登录。SDK 不会自动切换到浏览器，需要先安装可选依赖：
+## 登录接口失效时用浏览器兜底
+
+官方更换登录接口或密钥、或者账号需要人工验证时，账号密码登录会失败。这时可以用仓库里的 [`script/credential_tool.py`](https://github.com/tangqingfeng7/Oopzbot-SDK/blob/main/script/credential_tool.py) 打开真实浏览器登录，再提取凭据：
 
 ```bash
 pip install "oopz-sdk[browser]"
 python -m playwright install chromium
+python credential_tool.py
 ```
 
-命令行加 `--browser`；需要显示窗口进行人工验证时，用 `--headful`：
+在打开的窗口里登录后，脚本会打印 `OOPZ_DEVICE_ID`、`OOPZ_PERSON_UID`、`OOPZ_JWT_TOKEN`、`OOPZ_APP_VERSION` 和 `OOPZ_PRIVATE_KEY` 的设置命令，执行后用 `OopzConfig.from_env()` 创建配置。Windows 默认输出 PowerShell 格式，其他系统输出 Bash 格式，也可以用 `--print-env` 指定，或用 `--output credentials.json` 保存为文件。
 
-```powershell
-oopz-login --phone "你的 OOPZ 登录账号" --headful --print-env powershell
-```
-
-`--headful`、`--browser-data-dir`、`--chromium-executable-path` 和 `--proxy` 只对浏览器登录有效，使用其中任何一个都会自动启用浏览器登录。
-
-在代码中，设置环境变量 `OOPZ_LOGIN_METHOD=password_browser`，或传入 `login(method="password_browser")`。需要显示窗口时设置 `OOPZ_LOGIN_HEADFUL=1`（也接受 `true` / `yes` / `on`）。
+- **私钥要一起填。** 不填时 SDK 使用内置私钥，官方更换密钥后内置私钥也会失效。
+- **这组凭据不能自动续期。** 过期后 Bot 会停机，需要重新运行脚本。
+- 脚本会在上级目录的 `.oopz_capture_credentials` 中保留浏览器登录状态，换账号或不再使用时可以删除。

@@ -31,7 +31,7 @@ config = OopzConfig.from_env()
 
 在异步函数中使用 `await config.login_async(...)` 或 `await OopzConfig.from_env_async()`。
 
-需要用命令行提取凭据，或遇到验证码需要浏览器登录时，见 [账号密码登录提取凭据](../recipes/password-login.md)。
+需要用命令行提取凭据，或账号密码登录失效时，见 [账号密码登录提取凭据](../recipes/password-login.md)。
 
 完整的登录方式见[认证与凭据](../reference/auth.md)。
 
@@ -81,7 +81,7 @@ async def ready(ctx):
 |---------------|---------------------------|----------------------|
 | `base_url`    | `https://gateway.oopz.cn` | Oopz的HTTP API 地址。    |
 | `ws_url`      | 空，构造时自动配对             | 按 `base_url` 选择官方 WebSocket 网关；显式地址优先。 |
-| `app_version` | `91628`                   | 客户端版本标识。             |
+| `app_version` | `91628`                   | 客户端版本，登录、接口和网关共用，登录后不会被改写。 |
 | `channel`     | `Web`                     | 客户端渠道。               |
 | `platform`    | `windows`                 | 平台标识。                |
 | `web`         | `True`                    | 是否按 Web 客户端行为发送。     |

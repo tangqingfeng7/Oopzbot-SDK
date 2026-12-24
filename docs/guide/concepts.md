@@ -55,6 +55,8 @@ async with OopzRESTClient(config) as client:
     me = await client.person.get_person_info()
 ```
 
+用密码登录时，token 失效后客户端会自动重新登录，详见[无人值守续期](../reference/auth.md#单独使用-oopzrestclient)。
+
 如果你需要长期监听消息，应该使用 `OopzBot`，而不是只用 `OopzRESTClient`。
 
 ## area

@@ -16,6 +16,9 @@ from oopz_sdk.auth._builtin_login_bundle import (
     get_client_signing_key,
 )
 from oopz_sdk.auth.password_login import OopzLoginCredentials
+from oopz_sdk.auth.signer import normalize_private_key
+from oopz_sdk.config.constants import DEFAULT_APP_VERSION
+from oopz_sdk.config.settings import ProxyConfig
 from oopz_sdk.exceptions.auth import OopzPasswordLoginError
 from oopz_sdk.exceptions.transport import OopzConnectionError
 
@@ -24,8 +27,6 @@ BASE_URL = "https://gateway.oopz.cn"
 LOGIN_PATH = "/client/v1/login/v2/login"
 LOGIN_URL = BASE_URL + LOGIN_PATH
 
-CLIENT_VERSION = "0.73.817"
-APP_VERSION_NUMBER = "73817"
 OOPZ_PLATFORM = "windows"
 OOPZ_CHANNEL = "Web"
 PUBLIC_E = "AQAB"
@@ -39,23 +40,8 @@ def _now_ms() -> str:
     return str(int(time.time() * 1000))
 
 
-def _normalize_private_key(pem: str) -> str:
-    pem = pem.strip()
-
-    if (pem.startswith("'") and pem.endswith("'")) or (
-        pem.startswith('"') and pem.endswith('"')
-    ):
-        pem = pem[1:-1]
-
-    pem = pem.replace("\\r\\n", "\n")
-    pem = pem.replace("\\n", "\n")
-    pem = pem.replace("\r\n", "\n")
-
-    return pem.strip()
-
-
 def _load_private_key(private_key_pem: str):
-    private_key_pem = _normalize_private_key(private_key_pem)
+    private_key_pem = normalize_private_key(private_key_pem)
 
     if not private_key_pem.startswith("-----BEGIN PRIVATE KEY-----"):
         raise OopzPasswordLoginError("内置登录签名私钥格式错误")
@@ -131,12 +117,18 @@ def _parse_retry_after(value: str | None) -> int:
     return seconds if seconds > 0 else 0
 
 
+def _client_version(app_version: str) -> str:
+    """登录请求体里的版本写法，例如 91628 对应 0.91.628。"""
+    return f"0.{app_version[:-3]}.{app_version[-3:]}"
+
+
 def _build_password_login_body(
     *,
     phone: str,
     password: str,
     device_id: str,
     public_n: str,
+    app_version: str,
 ) -> str:
     code = _encrypt_password_code(password, public_n)
 
@@ -154,7 +146,7 @@ def _build_password_login_body(
         "osVersion": "web/BrowserName.chrome",
         "resolution": "TBD",
         "graphics": "TBD",
-        "clientVersion": CLIENT_VERSION,
+        "clientVersion": _client_version(app_version),
     }
 
     return _compact_json(payload)
@@ -165,11 +157,12 @@ def _build_headers(
     device_id: str,
     body: str,
     private_key_pem: str,
+    app_version: str,
 ) -> dict[str, str]:
     oopz_time = _now_ms()
 
     headers = {"Accept": "*/*", "Content-Type": "application/json;charset=utf-8",
-               "Oopz-App-Version-Number": APP_VERSION_NUMBER, "Oopz-Channel": OOPZ_CHANNEL, "Oopz-Device-Id": device_id,
+               "Oopz-App-Version-Number": app_version, "Oopz-Channel": OOPZ_CHANNEL, "Oopz-Device-Id": device_id,
                "Oopz-Platform": OOPZ_PLATFORM, "Oopz-Request-Id": str(uuid.uuid4()), "Oopz-Time": oopz_time,
                "Oopz-Web": "true", "Origin": "https://web.oopz.cn", "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -206,12 +199,23 @@ def _extract_login_error(payload: Any) -> str:
     return "登录失败，请检查账号密码或风控验证"
 
 
+def _login_proxies(proxy: ProxyConfig | str | None) -> dict[str, str] | None:
+    """登录接口固定是 HTTPS。没有配置代理时返回 None，由 requests 读取系统代理。"""
+    if isinstance(proxy, ProxyConfig):
+        proxy = proxy.https or proxy.http
+    if proxy is not None and not isinstance(proxy, str):
+        raise TypeError(f"proxy must be ProxyConfig or str, got {type(proxy).__name__}")
+    return {"https": proxy.strip()} if proxy and proxy.strip() else None
+
+
 def login_with_api_password(
     phone: str,
     password: str,
     *,
     device_id: str | None = None,
     timeout: float = 20,
+    proxy: ProxyConfig | str | None = None,
+    app_version: str = DEFAULT_APP_VERSION,
 ) -> OopzLoginCredentials:
     phone = str(phone or "").strip()
     password = str(password or "")
@@ -229,12 +233,14 @@ def login_with_api_password(
         password=password,
         device_id=device_id,
         public_n=public_n,
+        app_version=app_version,
     )
 
     headers = _build_headers(
         device_id=device_id,
         body=body,
         private_key_pem=private_key_pem,
+        app_version=app_version,
     )
 
     try:
@@ -243,6 +249,7 @@ def login_with_api_password(
             data=body.encode("utf-8"),
             headers=headers,
             timeout=timeout,
+            proxies=_login_proxies(proxy),
         )
     except requests.RequestException as exc:
         # 网络错误/超时属瞬时故障：抛 OopzConnectionError（非 OopzAuthError 子类），
@@ -252,7 +259,7 @@ def login_with_api_password(
     # 429 是限流，和 5xx 一样属临时状态而非凭据问题。若归入下面的 4xx 分支会变成
     # OopzAuthError，AuthManager 便直接上报停机，无人值守的 Bot 会被一次限流打死。
     if response.status_code == 429:
-        error = OopzConnectionError(f"OOPZ 登录接口限流 (HTTP 429)")
+        error = OopzConnectionError("OOPZ 登录接口限流 (HTTP 429)")
         error.retry_after = _parse_retry_after(response.headers.get("Retry-After"))
         raise error
 
@@ -296,7 +303,7 @@ def login_with_api_password(
             "person_uid": person_uid,
             "jwt_token": jwt_token,
             "private_key": private_key_pem,
-            "app_version": APP_VERSION_NUMBER,
+            "app_version": app_version,
             "expires_at": data.get("signatureNearExpired")
         }
     )

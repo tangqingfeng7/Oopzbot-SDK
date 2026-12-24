@@ -376,6 +376,8 @@ def test_concurrent_refresh_is_single_flight() -> None:
 
 
 class _FakeAuthManager:
+    can_refresh = True
+
     def __init__(self, *, recover: bool, token_version: int = 0) -> None:
         self._recover = recover
         self._token_version = token_version
