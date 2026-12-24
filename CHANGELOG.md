@@ -2,6 +2,22 @@
 
 ## 未发布
 
+### 登录
+
+- **移除浏览器登录**。删除 `login_with_playwright_password()`、`login_with_playwright_password_sync()`、`method="password_browser"`、环境变量 `OOPZ_LOGIN_HEADFUL`，以及 `login()` 和 `oopz-login` 的浏览器参数。账号密码登录失效时，用仓库里的 `script/credential_tool.py` 提取凭据。
+- `script/credential_tool.py` 改为输出 `OOPZ_*` 环境变量或 JSON 文件，不再写入 `config.py` 和 `private_key.py`。凭据只取自同一个请求，换账号登录时不会混入旧账号的 UID。
+- 传了手机号和密码就一定用它们登录，没传才使用 token 等凭据。此前只要已有凭据，就会忽略手机号密码，也不报错，换账号同样无效。只想使用凭据时，设置 `method="credentials"` 或 `OOPZ_LOGIN_METHOD=credentials`。
+- Bot 启动时在控制台打印“正在使用手机密码登录”或“正在使用凭据登录”。
+- 能自动续期时，可以用已过期的 token 创建 Bot 或 `OopzRESTClient`，Bot 启动时会先续期。
+- 账号密码登录和续期开始使用 `config.proxy`，也可以用 `login(proxy=...)` 或 `oopz-login --proxy` 指定。
+- 首次登录遇到网络错误、限流或 5xx 时自动重试，最多尝试 5 次，续期的次数也由 3 次增加到 5 次。此前登录接口偶发一次 `522` 就会启动失败。
+- 自动续期失败时，报错会写明原因，也可以从 `bot.auth.last_error` 读取。多个请求同时等待续期时共用一次结果，失败后不再逐个重新登录。
+- 登录、接口和网关统一使用 `config.app_version`，默认 `91628`。此前登录请求固定使用 `73817`，登录后还会把配置里的版本改成 `73817`。`OOPZ_APP_VERSION` 和 `login(app_version=...)` 现在对账号密码登录也有效。需要沿用旧版本时，设置 `app_version="73817"`。
+- `OOPZ_PRIVATE_KEY` 可以写成一行，用 `\n` 表示换行。
+- `from_env(prefix=...)` 的登录方式改为读取带前缀的变量，例如 `CUSTOM_LOGIN_METHOD`，不再读取 `OOPZ_LOGIN_METHOD`。缺少变量时，报错会写出变量名。
+- 删除 `OopzLoginCredentials.from_env()`，请改用 `OopzConfig.from_env()`。
+- 单独使用 `OopzRESTClient` 时也支持自动续期。用密码登录后，请求返回 `401` 或 `428` 时会重新登录并重试一次，此前会直接报错。
+
 ### 消息和图片
 
 - Pydantic 最低版本提高到 2.4。消息、私信和附件模型支持用 Python 字段名构造，接口返回的数字 ID 和时间戳会转换为字符串。

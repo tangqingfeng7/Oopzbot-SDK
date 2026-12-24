@@ -1,5 +1,8 @@
 """Shared constants for the Oopz SDK."""
 
+# 登录、接口和网关共用的客户端版本，对应网页端 0.91.628。
+DEFAULT_APP_VERSION = "91628"
+
 DEFAULT_HEADERS: dict[str, str] = {
     "Accept": "*/*",
     "Accept-Encoding": "gzip, deflate",

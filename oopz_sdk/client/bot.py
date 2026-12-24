@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import Any
 
 import oopz_sdk.services.message as message_service
@@ -280,6 +281,9 @@ class OopzBot:
         if self.is_stopping():
             return
         await self.rest.start()
+        # SDK 日志默认不输出，这一行直接打印，不配置日志也能看到。
+        login = "手机密码" if self.config._get_auth_relogin() is not None else "凭据"
+        print(f"正在使用{login}登录", file=sys.stderr)
         await self._warmup_self_identity_cache()
         if self.is_stopping():
             return
