@@ -6,8 +6,7 @@
 
 - **移除浏览器登录**。删除 `login_with_playwright_password()`、`login_with_playwright_password_sync()`、`method="password_browser"`、环境变量 `OOPZ_LOGIN_HEADFUL`，以及 `login()` 和 `oopz-login` 的浏览器参数。账号密码登录失效时，用仓库里的 `script/credential_tool.py` 提取凭据。
 - `script/credential_tool.py` 改为输出 `OOPZ_*` 环境变量或 JSON 文件，不再写入 `config.py` 和 `private_key.py`。凭据只取自同一个请求，换账号登录时不会混入旧账号的 UID。
-- `login(phone=..., password=...)` 现在一定会重新登录。此前配置里已有凭据时不会登录，也不报错，换账号同样无效。
-- 同时提供账号密码和 token 时，token 没过期就先用，账号密码留作自动续期；token 已过期则直接用账号密码登录。此前账号密码会被忽略。
+- 传了手机号和密码就一定用它们登录，没传才使用 token 等凭据。此前只要已有凭据，就会忽略手机号密码，也不报错，换账号同样无效。只想使用凭据时，设置 `method="credentials"` 或 `OOPZ_LOGIN_METHOD=credentials`。
 - 能自动续期时，可以用已过期的 token 创建 Bot 或 `OopzRESTClient`，Bot 启动时会先续期。
 - 账号密码登录和续期开始使用 `config.proxy`，也可以用 `login(proxy=...)` 或 `oopz-login --proxy` 指定。
 - 首次登录遇到网络错误、限流或 5xx 时自动重试，最多尝试 5 次，续期的次数也由 3 次增加到 5 次。此前登录接口偶发一次 `522` 就会启动失败。

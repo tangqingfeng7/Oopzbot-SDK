@@ -77,8 +77,9 @@ python -m playwright install chromium
 python credential_tool.py
 ```
 
-在打开的窗口里登录后，脚本会打印 `OOPZ_DEVICE_ID`、`OOPZ_PERSON_UID`、`OOPZ_JWT_TOKEN`、`OOPZ_APP_VERSION` 和 `OOPZ_PRIVATE_KEY` 的设置命令，执行后用 `OopzConfig.from_env()` 创建配置。Windows 默认输出 PowerShell 格式，其他系统输出 Bash 格式，也可以用 `--print-env` 指定，或用 `--output credentials.json` 保存为文件。
+在打开的窗口里登录后，脚本会打印 `OOPZ_LOGIN_METHOD`、`OOPZ_DEVICE_ID`、`OOPZ_PERSON_UID`、`OOPZ_JWT_TOKEN`、`OOPZ_APP_VERSION` 和 `OOPZ_PRIVATE_KEY` 的设置命令，执行后用 `OopzConfig.from_env()` 创建配置。Windows 默认输出 PowerShell 格式，其他系统输出 Bash 格式，也可以用 `--print-env` 指定，或用 `--output credentials.json` 保存为文件。
 
+- **登录方式要设为 `credentials`。** 环境里还有手机号密码时，SDK 会优先用它们登录。脚本已经输出 `OOPZ_LOGIN_METHOD=credentials`，恢复账号密码登录时删掉它。
 - **私钥要一起填。** 不填时 SDK 使用内置私钥，官方更换密钥后内置私钥也会失效。
 - **这组凭据不能自动续期。** 过期后 Bot 会停机，需要重新运行脚本。
 - 脚本会在上级目录的 `.oopz_capture_credentials` 中保留浏览器登录状态，换账号或不再使用时可以删除。

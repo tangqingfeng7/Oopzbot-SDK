@@ -10,8 +10,6 @@ from typing import Any, Mapping
 from oopz_sdk.auth import password_login
 from oopz_sdk.auth.retry import retry_transient
 from oopz_sdk.config.settings import OopzConfig, ProxyConfig
-from oopz_sdk.exceptions import OopzAuthError
-from oopz_sdk.utils.jwt import jwt_expired
 
 DEFAULT_LOGIN_TIMEOUT = 20
 # 首次登录时调用方在等结果，限流要求等更久就直接报错。
@@ -49,11 +47,8 @@ async def login_config(
 ) -> None:
     """登录并把凭据和续期方法写入 ``config``，失败时不改动 ``config``。
 
-    本次传入的参数优先于配置里已有的凭据：
-
-    - 传了账号密码就重新登录，配置里的旧凭据只用来沿用设备 ID。
-    - 账号密码和 ``jwt_token`` 一起传时，token 没过期就先用，账号密码留作续期。
-    - 只传凭据时，缺少的字段从配置里补齐，这种登录不能自动续期。
+    - 传了手机号和密码就用它们登录，之后能自动续期。已有凭据只用来沿用设备 ID。
+    - 没传才使用凭据，缺少的字段从配置里补齐，这种登录不能自动续期。
 
     ``names`` 是报错时使用的字段名，读取环境变量时传入变量名。
     """
@@ -69,18 +64,11 @@ async def login_config(
         return ", ".join((names or {}).get(field, field) for field, value in values.items() if not value)
 
     has_password = bool(phone and password)
-    has_new_token = bool(device_id and person_uid and new_token)
-    if method == "credentials":
-        use_password = can_renew = False
-    elif method == "auto":
-        if (phone or password) and not has_password and not has_new_token:
-            raise ValueError(f"Incomplete password login, missing: {missing(phone=phone, password=password)}")
-        can_renew = has_password
-        use_password = has_password and not (has_new_token and not jwt_expired(new_token))
-    else:
-        if not has_password:
-            raise ValueError(f"Password login requires: {missing(phone=phone, password=password)}")
-        use_password = can_renew = True
+    if method in ("password", "password_api") and not has_password:
+        raise ValueError(f"Password login requires: {missing(phone=phone, password=password)}")
+    if method == "auto" and (phone or password) and not has_password and not new_token:
+        raise ValueError(f"Incomplete password login, missing: {missing(phone=phone, password=password)}")
+    use_password = has_password and method != "credentials"
 
     async def password_login_once(device: str, client_version: str):
         return await password_login.login_with_password(
@@ -93,11 +81,7 @@ async def login_config(
         )
 
     async def relogin():
-        credentials = await password_login_once(config.device_id, config.app_version)
-        # 账号密码和 token 可以分别填写，填成两个账号时不能在续期时悄悄换号。
-        if str(credentials.person_uid).strip() != config.person_uid:
-            raise OopzAuthError("续期登录的账号与当前 token 不是同一个账号，请检查账号密码和凭据配置")
-        return credentials
+        return await password_login_once(config.device_id, config.app_version)
 
     if use_password:
         config._apply_login_credentials(await retry_transient(
@@ -118,4 +102,4 @@ async def login_config(
             config.private_key = config._fallback_private_key()
 
     config.app_version = version
-    config._auth_relogin = relogin if can_renew else None
+    config._auth_relogin = relogin if use_password else None

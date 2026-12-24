@@ -547,9 +547,12 @@ def main(argv: list[str] | None = None) -> int:
         print("[!] 没有获取到签名私钥。SDK 会改用内置私钥，如果官方已更换密钥，这组凭据将无法使用。")
     if args.output:
         print(f"已保存凭据 JSON: {save_credentials_json(credentials, args.output)}")
+    # 环境里可能还留着手机号密码，要指明只用这组凭据。
     if args.print_env == "powershell":
+        print("$env:OOPZ_LOGIN_METHOD = 'credentials'")
         print(_powershell_env_lines(credentials))
     elif args.print_env == "bash":
+        print("export OOPZ_LOGIN_METHOD=credentials")
         print(_bash_env_lines(credentials))
     return 0
 

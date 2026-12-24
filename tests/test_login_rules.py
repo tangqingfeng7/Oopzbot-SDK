@@ -118,41 +118,27 @@ def test_removed_browser_login_points_to_script() -> None:
         OopzConfig().login(phone="1", password="p", method="password_browser")
 
 
-def test_env_uses_valid_token_and_keeps_password_for_renewal(server, monkeypatch) -> None:
-    _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=VALID, PRIVATE_KEY="pem",
-             LOGIN_PHONE="1", LOGIN_PASSWORD="p")
+@pytest.mark.parametrize("token", [VALID, EXPIRED])
+def test_password_takes_precedence_over_credentials(server, monkeypatch, token) -> None:
+    # 两者都传时只用账号密码，即使凭据属于另一个账号。
+    _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=token, PRIVATE_KEY="pem",
+             LOGIN_PHONE="2", LOGIN_PASSWORD="p")
     config = OopzConfig.from_env()
 
-    assert (config.jwt_token, config.private_key) == (VALID, "pem")
-    assert server == []
-
-    assert asyncio.run(AuthManager(config, relogin=config._get_auth_relogin()).refresh(force=True))
-    assert (config.jwt_token, config.private_key) == (ISSUED, "pem")
-    assert [request.device_id for request in server] == ["device"]
+    assert (config.person_uid, config.jwt_token) == ("uid-2", ISSUED)
+    assert config.private_key != "pem"
+    assert config._get_auth_relogin() is not None
+    assert [(request.phone, request.device_id) for request in server] == [("2", "device")]
 
 
-def test_env_falls_back_to_password_when_token_expired(server, monkeypatch) -> None:
-    _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=EXPIRED,
-             LOGIN_PHONE="1", LOGIN_PASSWORD="p")
-    config = OopzConfig.from_env(app_version="99999")
-
-    assert (config.jwt_token, config.app_version) == (ISSUED, "99999")
-    assert [request.device_id for request in server] == ["device"]
-    OopzBot(config)
-
-
-def test_env_method_password_ignores_token(server, monkeypatch) -> None:
-    _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=VALID,
-             LOGIN_PHONE="1", LOGIN_PASSWORD="p", LOGIN_METHOD="password")
-
-    assert OopzConfig.from_env().jwt_token == ISSUED
-
-
-def test_env_method_credentials_disables_renewal(server, monkeypatch) -> None:
+def test_method_credentials_ignores_password(server, monkeypatch) -> None:
     _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=VALID,
              LOGIN_PHONE="1", LOGIN_PASSWORD="p", LOGIN_METHOD="credentials")
+    config = OopzConfig.from_env()
 
-    assert OopzConfig.from_env()._get_auth_relogin() is None
+    assert config.jwt_token == VALID
+    assert config._get_auth_relogin() is None
+    assert server == []
 
 
 @pytest.mark.parametrize(
@@ -175,11 +161,11 @@ def test_env_errors_name_the_missing_variables(server, monkeypatch, env, message
 
 def test_env_login_method_follows_prefix(server, monkeypatch) -> None:
     for name, value in {"DEVICE_ID": "device", "PERSON_UID": "uid-1", "JWT_TOKEN": VALID,
-                        "LOGIN_PHONE": "1", "LOGIN_PASSWORD": "p", "LOGIN_METHOD": "password"}.items():
+                        "LOGIN_PHONE": "1", "LOGIN_PASSWORD": "p", "LOGIN_METHOD": "credentials"}.items():
         monkeypatch.setenv(f"A_{name}", value)
-    monkeypatch.setenv("OOPZ_LOGIN_METHOD", "credentials")
+    monkeypatch.setenv("OOPZ_LOGIN_METHOD", "password")
 
-    assert OopzConfig.from_env(prefix="A_").jwt_token == ISSUED
+    assert OopzConfig.from_env(prefix="A_").jwt_token == VALID
 
 
 @pytest.mark.parametrize("template", ["{}", "'{}'", '"{}"'])
@@ -195,16 +181,6 @@ def test_env_phone_without_password_still_uses_token(server, monkeypatch) -> Non
     _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=VALID, LOGIN_PHONE="1")
 
     assert OopzConfig.from_env().jwt_token == VALID
-
-
-def test_renewal_rejects_a_different_account(server, monkeypatch) -> None:
-    _set_env(monkeypatch, DEVICE_ID="device", PERSON_UID="uid-1", JWT_TOKEN=VALID,
-             LOGIN_PHONE="2", LOGIN_PASSWORD="p")
-    config = OopzConfig.from_env()
-
-    with pytest.raises(OopzAuthError, match="不是同一个账号"):
-        asyncio.run(AuthManager(config, relogin=config._get_auth_relogin()).refresh(force=True))
-    assert (config.person_uid, config.jwt_token) == ("uid-1", VALID)
 
 
 @pytest.mark.parametrize(
