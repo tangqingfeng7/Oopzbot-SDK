@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, call
 
-from oopz_sdk import OopzApiError, OopzBot, SubscribedTalkRoom, TalkRoomMessageEvent, TalkRoomPresenceEvent
+from oopz_sdk import OopzApiError, OopzBot, TalkRoomMessageEvent, TalkRoomPresenceEvent
 from oopz_sdk.client.ws import CloseInfo
 from oopz_sdk.testing.factories import make_config
 from oopz_sdk.transport.ws import WebSocketClosedError
@@ -50,8 +50,7 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
         self.rooms = self.bot.talk_rooms
         self.profile_request = AsyncMock(return_value={"uid": "person", "pid": "123"})
         self.bot.person._request_data = self.profile_request
-        self.items = [{"itemType": "AREA", "id": "area"}]
-        self.request = AsyncMock(return_value={"status": True, "data": self.items})
+        self.request = AsyncMock(return_value={"status": True})
         self.bot.rest.transport.request_json = self.request
         self.send = AsyncMock()
         self.bot.ws.transport = SimpleNamespace(closed=False, send_json=self.send)
@@ -125,20 +124,6 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
         self.assertEqual([c.args[1] for c in self.request.await_args_list], [
             "/trs/room/v1/enter", "/trs/room/v1/exit",
         ])
-
-    async def test_subscribed_rooms_exclude_areas_and_can_be_joined(self):
-        self.assertEqual(await self.rooms.get_subscribed_rooms(), [])
-        self.items.insert(0, {
-            "id": "room", "code": "1234", "name": "语音厅", "avatar": "https://example.com/a.png",
-            "owner": "host", "groupID": "", "groupName": "", "itemType": "TALKROOM", "areaLevel": 0,
-        })
-        [room] = await self.rooms.get_subscribed_rooms()
-        self.assertEqual(room, SubscribedTalkRoom(
-            room_id="room", code="1234", name="语音厅", avatar="https://example.com/a.png", owner="host",
-        ))
-        self.assertIsNone(self.rooms.room_id)
-        await self.rooms.join(room.room_id)
-        self.assertEqual(self.rooms.room_id, "room")
 
     async def test_talk_room_and_area_subscriptions_are_independent(self):
         self.bot.config.auto_subscribe_joined_areas = True

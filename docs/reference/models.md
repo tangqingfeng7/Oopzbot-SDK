@@ -106,6 +106,7 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | 模型                          | 导入路径 | 说明                                                                |
 |-----------------------------|---|-------------------------------------------------------------------|
 | `JoinedAreaInfo`            | `oopz_sdk.models.JoinedAreaInfo` | 当前用户加入的域信息（`area_id`、`code`、`name`、`avatar`、`level` 等）。 |
+| `Subscriptions` | `oopz_sdk.models.Subscriptions` | 账号订阅的域 `areas` 和语音厅 `talk_rooms`。 |
 | `SubscribedTalkRoom` | `oopz_sdk.models.SubscribedTalkRoom` | 账号订阅的语音厅（`room_id`、`name`、`code`、`avatar`、`owner`）。 |
 | `AreaInfo`                  | `oopz_sdk.models.AreaInfo` | 域详细信息，含 `role_list`、`area_role_infos`、`subscribed` 等。 |
 | `AreaRole`                  | `oopz_sdk.models.area.AreaRole` | 域内单个身份组（`role_id`、`name`、`type`、`sort` 等）。 |

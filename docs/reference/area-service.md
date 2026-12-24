@@ -178,13 +178,12 @@ for area in areas:
     | `code` | `str` | "" |   |
     | `name` | `str` | "" | 域名称 |
     | `avatar` | `str` | "" | 域头像的url |
-    | `banner` | `str` | "" | 域横幅的url，当前接口不返回，固定为空 |
     | `level` | `int` | 0 | 域等级，对应 `areaLevel` |
-    | `item_type` | `str` | "AREA" | 条目类型，SDK 只返回 `AREA` |
     | `owner` | `str` | "" | 域主 UID |
     | `group_id` | `str` | "" |  |
     | `group_name` | `str` | "" | |
-    | `subscript` | `int` | 0 | 当前接口不返回，固定为 0 |
+
+    域横幅用 [`get_area_info()`](#get_area_infoarea) 读取。需要同时查询语音厅时，用 [`bot.person.get_subscriptions()`](person-service.md#get_subscriptions)。
 
 ---
 

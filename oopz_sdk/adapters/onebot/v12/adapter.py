@@ -421,7 +421,6 @@ class OneBotV12Adapter(EventPublisher):
                 "extra": {
                     "code": area.code,
                     "avatar": area.avatar,
-                    "banner": area.banner,
                     "level": area.level,
                     "owner": area.owner,
                 },

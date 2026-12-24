@@ -1,6 +1,6 @@
 # Person Service
 
-`Person` 提供用户资料、当前动态、等级和好友关系接口。
+`Person` 提供用户资料、账号订阅、当前动态、等级和好友关系接口。
 
 
 ---
@@ -343,6 +343,39 @@ print(level.next_level_distance)
     | `next_level_distance` | `int` | `0` | 距离下一等级还需要的积分 |
     | `pay_points` | `int` | `0` | 付费积分 |
     | `sign_in_points` | `int` | `0` | 签到积分 |
+
+---
+
+## `get_subscriptions()`
+
+获取当前账号订阅的域和语音厅，只请求一次接口。
+
+```python
+subs = await bot.person.get_subscriptions()
+
+for area in subs.areas:
+    print(area.area_id, area.name)
+
+for room in subs.talk_rooms:
+    print(room.room_id, room.name)
+```
+
+=== "参数"
+
+    无参数。
+
+=== "返回值"
+
+    返回：`Subscriptions`。
+
+    对应模型：`oopz_sdk.models.Subscriptions`
+
+    | 字段 | 类型 | 说明 |
+    | --- | --- | --- |
+    | `areas` | `list[JoinedAreaInfo]` | 已加入的域，与 [`get_joined_areas()`](area-service.md#get_joined_areas) 返回的内容相同。 |
+    | `talk_rooms` | `list[SubscribedTalkRoom]` | 订阅的语音厅，字段为 `room_id`、`name`、短号 `code`、头像 `avatar` 和厅主 `owner`。 |
+
+语音厅在列表里不代表 Bot 在厅里，也不代表能收到事件，进厅方法见 [TalkRoom Service](talk-room-service.md)。
 
 ---
 

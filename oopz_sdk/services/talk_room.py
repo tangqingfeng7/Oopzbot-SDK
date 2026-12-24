@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from oopz_sdk.models import OperationResult, SubscribedTalkRoom
+from oopz_sdk.models import OperationResult
 from oopz_sdk.services import BaseService, _require_non_empty_str
 
 if TYPE_CHECKING:
@@ -42,15 +42,6 @@ class TalkRoom(BaseService):
 
     def _on_close(self) -> None:
         self._gateway_open = False
-
-    async def get_subscribed_rooms(self) -> list[SubscribedTalkRoom]:
-        """获取账号订阅的语音厅。订阅不代表当前在厅里。"""
-        items = await self._request_data("GET", "/trs/subscribe/v1/list")
-        # 域和语音厅在同一个列表里。
-        return [
-            SubscribedTalkRoom.model_validate(item)
-            for item in items if item.get("itemType") == "TALKROOM"
-        ]
 
     async def join(self, room_id: str) -> None:
         """进入公开语音厅。网关尚未启动时，等连接建立后再订阅事件。"""

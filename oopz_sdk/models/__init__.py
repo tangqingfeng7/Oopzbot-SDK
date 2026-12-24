@@ -45,7 +45,7 @@ from .person import (
 from .message import ChannelUnread, Message, MessageSendResult, PrivateSession, MessageEmojiItem, VoiceInteractionSticker
 from .moderation import TextMuteInterval, VoiceMuteInterval
 from .segment import build_segments, normalize_message_parts
-from .talk_room import SubscribedTalkRoom
+from .subscription import SubscribedTalkRoom, Subscriptions
 
 JsonObject = dict[str, object]
 JsonList = list[object]
@@ -75,6 +75,7 @@ __all__ = [
     "Message",
     "MessageEvent",
     "SubscribedTalkRoom",
+    "Subscriptions",
     "TalkRoomMessageEvent",
     "TalkRoomPresenceEvent",
     "VoiceDisconnectedEvent",

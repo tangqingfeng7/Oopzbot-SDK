@@ -15,7 +15,7 @@ _SELF_DETAIL_PATH = "/client/v1/person/v2/selfDetail"
 
 
 class Person(BaseService):
-    """管理个人资料、当前动态和好友关系。"""
+    """管理个人资料、账号订阅、当前动态和好友关系。"""
 
     async def get_person_infos_batch(
             self,
@@ -224,6 +224,17 @@ class Person(BaseService):
         url_path = "/user_points/v1/level_info"
         data = await self._request_data("GET", url_path)
         return models.UserLevelInfo.from_api(data)
+
+    async def get_subscriptions(self) -> models.Subscriptions:
+        """获取当前账号订阅的域和语音厅。"""
+        items = await self._request_data("GET", "/trs/subscribe/v1/list")
+        # 两类条目在同一个列表里，按 itemType 区分。
+        return models.Subscriptions(
+            areas=[models.JoinedAreaInfo.from_api(x) for x in items if x.get("itemType") == "AREA"],
+            talk_rooms=[
+                models.SubscribedTalkRoom.model_validate(x) for x in items if x.get("itemType") == "TALKROOM"
+            ],
+        )
 
     async def get_friendship(self) -> list[models.Friendship]:
         """获取好友信息"""
