@@ -11,7 +11,7 @@ from oopz_sdk.exceptions import (
     OopzConnectionError,
     OopzTransportError,
 )
-from .proxy import build_aiohttp_proxy
+from .proxy import build_websocket_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ class WebSocketTransport:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(headers=self.config.get_headers())
 
-        proxy = build_aiohttp_proxy(self.config.ws_url, getattr(self.config, "proxy", ProxyConfig()))
+        proxy = build_websocket_proxy(getattr(self.config, "proxy", ProxyConfig()))
 
         try:
             self._ws = await self._session.ws_connect(

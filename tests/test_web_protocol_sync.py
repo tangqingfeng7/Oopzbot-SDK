@@ -19,6 +19,7 @@ from oopz_sdk.models.event import (
 )
 from oopz_sdk.services.area import AreaService
 from oopz_sdk.services.channel import Channel
+from oopz_sdk.state.cache import CacheStore
 
 
 class _Recorder:
@@ -34,6 +35,7 @@ class _Recorder:
 def _service(cls, response):
     service = object.__new__(cls)
     service._request_data = _Recorder(response)
+    service.cache = CacheStore(None)
     return service
 
 

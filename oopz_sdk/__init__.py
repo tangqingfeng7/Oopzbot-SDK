@@ -4,7 +4,6 @@ import logging
 
 _logger = logging.getLogger(__name__)
 _logger.addHandler(logging.NullHandler())
-_logger.propagate = False
 
 from .logger import setup_logging
 from .auth import (

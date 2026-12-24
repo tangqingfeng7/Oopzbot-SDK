@@ -186,7 +186,7 @@ config = OopzConfig.from_env(
 |-------------|---------------|
 | `http`      | HTTP 请求代理。    |
 | `https`     | HTTPS 请求代理。   |
-| `websocket` | WebSocket 代理。 |
+| `websocket` | WebSocket 代理，用于网关和原生语音信令。留空时依次使用 `https`、`http`。 |
 
 示例：
 
@@ -216,7 +216,7 @@ config = OopzConfig(
 | `userinfo_cache_max_entries` | `5000` | 用户基本信息缓存最大条目数。 |
 | `userinfo_cache_ttl` | `1800.0` | 用户基本信息缓存有效期（秒）。 |
 | `area_channels_cache_max_entries` | `1000` | 域频道缓存最大条目数。 |
-| `area_channels_cache_ttl` | `1800.0` | 域频道缓存有效期（秒）。 |
+| `area_channels_cache_ttl` | `300.0` | 域频道缓存有效期（秒），用于查找语音频道。 |
 | `person_profiles_cache_max_entries` | `3000` | 用户详细资料缓存最大条目数。 |
 | `person_profile_cache_ttl` | `1800.0` | 用户详细资料缓存有效期（秒）。 |
 | `area_user_nickname_cache_max_entries` | `20000` | 域内昵称缓存最大条目数。 |

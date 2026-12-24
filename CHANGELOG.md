@@ -18,6 +18,10 @@
 - 停播、切歌或退房会中断未完成的音频下载。切歌失败或取消后，播完事件只报告实际自然结束的音轨。
 - 并发入房只保留最后一次请求。重进或切回原频道时，迟到的进出房通知不会中断新连接。停机会等待退房完成，退房失败时会报告错误。
 - 回调鉴权失败时，Bot 会通知 `on_error` 并清理连接。心跳发送失败会触发重连。
+- 单条网关事件解析失败或 OneBot 适配器出错时不再停机。Bot 通知 `on_error` 后继续处理后续事件，适配器出错也不影响其他适配器和已注册的回调。
+- 网关连接开始使用 `ProxyConfig`，优先取 `websocket`，留空时依次使用 `https`、`http`。此前 `wss://` 连接会忽略代理设置。
+- 导入 SDK 不再关闭日志传播，用 `logging.basicConfig()` 即可看到 SDK 日志。如果同时给 `oopz_sdk` 和根 logger 添加了 handler，日志会输出两次。
+- 新建或删除语音频道后，`get_voice_channel_members()` 和 `get_voice_channel_for_user()` 会及时更新频道列表。`area_channels_cache_*` 配置开始生效，`area_channels_cache_ttl` 默认值由 1800 秒改为 300 秒，与原来的实际缓存时间一致。
 
 ### OneBot
 

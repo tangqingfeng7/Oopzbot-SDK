@@ -14,7 +14,7 @@ class CacheStore:
 
         self._area_channels = TTLCache(
             max_entries=getattr(config, "area_channels_cache_max_entries", 1000),
-            ttl=getattr(config, "area_channels_cache_ttl", 1800.0),
+            ttl=getattr(config, "area_channels_cache_ttl", 300.0),
         )
 
         self._person_profiles = TTLCache(
