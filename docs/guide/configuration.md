@@ -33,7 +33,7 @@ config = OopzConfig.from_env()
 
 需要用命令行提取凭据，或账号密码登录失效时，见 [账号密码登录提取凭据](../recipes/password-login.md)。
 
-完整的登录方式见[认证与凭据](../reference/auth.md)。
+登录流程图和全部登录方式见[认证与凭据](../reference/auth.md#登录流程)。
 
 ## 接受来自域的事件推送
 
