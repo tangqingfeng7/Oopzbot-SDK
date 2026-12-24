@@ -252,6 +252,34 @@ def test_expired_token_is_renewed_before_start(server) -> None:
     asyncio.run(scenario())
 
 
+async def _custom_relogin() -> OopzLoginCredentials:
+    raise AssertionError("token 没到期，不应续期")
+
+
+@pytest.mark.parametrize(
+    ("login", "options", "expected"),
+    [
+        ({"phone": "1", "password": "p"}, {}, "正在使用手机密码登录"),
+        ({"jwt_token": VALID}, {}, "正在使用凭据登录"),
+        ({"jwt_token": VALID}, {"auth_relogin": _custom_relogin}, "正在使用凭据登录"),
+    ],
+)
+def test_bot_prints_login_method_on_start(server, capsys, login, options, expected) -> None:
+    config = _config().login(**login)
+
+    async def scenario() -> None:
+        async def skip() -> None:
+            pass
+
+        bot = OopzBot(config, **options)
+        bot.rest.transport.start = bot._warmup_self_identity_cache = bot.ws.start = skip
+        await bot.start()
+        await bot.stop()
+
+    asyncio.run(scenario())
+    assert capsys.readouterr().err == f"{expected}\n"
+
+
 def test_start_fails_when_expired_token_cannot_be_renewed(server) -> None:
     async def relogin() -> OopzLoginCredentials:
         raise OopzConnectionError("network down")
