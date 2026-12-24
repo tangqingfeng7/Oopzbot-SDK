@@ -30,6 +30,8 @@ for room in subs.talk_rooms:
 
 Bot 通过 `248` 订阅语音厅事件，网关重连后自动重新订阅。重新订阅时又断线，会等下一次重连再试，不影响 Bot 运行。此操作独立于域订阅开关 `auto_subscribe_joined_areas`。
 
+想接收账号订阅的所有厅的事件，打开配置 [`auto_subscribe_talk_rooms`](../guide/configuration.md#接收来自语音厅的事件推送)。打开后，`leave()` 只退厅，不取消该厅的事件订阅。
+
 进退厅事件见 [TalkRoomPresenceEvent](events.md#talkroompresenceevent)，公屏消息见 [TalkRoomMessageEvent](events.md#talkroommessageevent)。完整示例见[监听语音厅进退事件](../recipes/talk-room.md)。
 
 单独使用 `OopzWSClient` 时，调用 `await ws.send_subscribe_talk_room_events([room_id])` 发送 `248`，传入 `subscribe=False` 取消。这个方法只操作当前连接，不会调用进退厅接口。

@@ -86,6 +86,9 @@ class TalkRoom(BaseService):
             if room_id is None:
                 return
             await self._exit()
+            # 退厅后账号仍订阅该厅，自动订阅打开时继续接收它的事件。
+            if self._config.auto_subscribe_talk_rooms:
+                return
             ws = self._bot.ws
             if self._gateway_open and not ws.transport.closed:
                 await ws.send_subscribe_talk_room_events([room_id], subscribe=False)

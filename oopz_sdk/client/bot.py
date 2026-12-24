@@ -401,7 +401,7 @@ class OopzBot:
     # -------------------------
     async def _handle_open(self) -> None:
         await self.talk_rooms._on_open()
-        await self._subscribe_joined_area_events_on_startup()
+        await self._subscribe_account_events()
 
     async def _handle_ws_message(self, raw: str) -> None:
         try:
@@ -510,31 +510,28 @@ class OopzBot:
                 logger.exception("适配器处理事件失败: event=%s adapter=%r", event.event_name, adapter)
                 await self._handle_error(exc)
 
-    async def _subscribe_joined_area_events_on_startup(self) -> None:
-        if not self.config.auto_subscribe_joined_areas:
+    async def _subscribe_account_events(self) -> None:
+        """按配置订阅账号的域和语音厅事件，两者共用一次查询。"""
+        config = self.config
+        if not (config.auto_subscribe_joined_areas or config.auto_subscribe_talk_rooms):
             return
 
         try:
-            joined_areas = await self.areas.get_joined_areas()
-            area_ids = [area.area_id for area in joined_areas if area.area_id]
-
-            if not area_ids:
-                logger.info("No joined areas found, skip area event subscription")
-                return
-
-            await self.ws.send_subscribe_area_events(
-                area_ids
-            )
-
-            logger.info(
-                "Subscribed area events for %d joined area(s)",
-                len(area_ids),
-            )
-
+            subs = await self.person.get_subscriptions()
+            if config.auto_subscribe_joined_areas:
+                area_ids = [area.area_id for area in subs.areas]
+                await self.ws.send_subscribe_area_events(area_ids)
+                logger.info("Subscribed area events for %d joined area(s)", len(area_ids))
+            if config.auto_subscribe_talk_rooms:
+                # 当前所在的厅已由 talk_rooms._on_open() 订阅。
+                room_ids = [room.room_id for room in subs.talk_rooms if room.room_id != self.talk_rooms.room_id]
+                if room_ids:
+                    await self.ws.send_subscribe_talk_room_events(room_ids)
+                logger.info("Subscribed talk room events for %d room(s)", len(room_ids))
         except OopzAuthError:
             raise
         except Exception as exc:
-            logger.error("Failed to subscribe joined area events: %s", exc)
+            logger.error("Failed to subscribe account events: %s", exc)
 
     async def _warmup_self_identity_cache(self) -> None:
         if not getattr(self.config, "warmup_self_identity", True):

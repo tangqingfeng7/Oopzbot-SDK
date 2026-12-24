@@ -125,16 +125,51 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
             "/trs/room/v1/enter", "/trs/room/v1/exit",
         ])
 
-    async def test_talk_room_and_area_subscriptions_are_independent(self):
-        self.bot.config.auto_subscribe_joined_areas = True
-        self.bot.areas.get_joined_areas = AsyncMock(return_value=[SimpleNamespace(area_id="area")])
+    async def test_auto_subscribe_switches_are_independent_and_share_one_query(self):
+        self.profile_request.return_value = [
+            {"id": "area", "name": "域", "owner": "u", "itemType": "AREA"},
+            {"id": "r1", "itemType": "TALKROOM"},
+            {"id": "r2", "itemType": "TALKROOM"},
+        ]
+        areas = (249, {"areas": ["area"], "type": 1, "uid": "person"})
+        rooms = (248, {"roomIds": ["r1", "r2"], "type": 1, "uid": "person"})
+        config = self.bot.config
+        self.assertFalse(config.auto_subscribe_joined_areas or config.auto_subscribe_talk_rooms)
+        for area_switch, room_switch, expected in [
+            (False, False, []), (True, False, [areas]), (False, True, [rooms]), (True, True, [areas, rooms]),
+        ]:
+            with self.subTest(areas=area_switch, talk_rooms=room_switch):
+                self.send.reset_mock()
+                self.profile_request.reset_mock()
+                config.auto_subscribe_joined_areas = area_switch
+                config.auto_subscribe_talk_rooms = room_switch
+                await self.bot.ws.on_open()
+                packets = [c.args[0] for c in self.send.await_args_list]
+                self.assertEqual([(p["event"], json.loads(p["body"])) for p in packets], expected)
+                self.assertEqual(self.profile_request.await_count, 1 if expected else 0)
+
+    async def test_auto_subscribed_room_keeps_receiving_events_after_leave(self):
+        self.bot.config.auto_subscribe_talk_rooms = True
         await self.rooms.join("room")
+        self.profile_request.return_value = [
+            {"id": "room", "itemType": "TALKROOM"}, {"id": "other", "itemType": "TALKROOM"},
+        ]
         await self.bot.ws.on_open()
-        packets = [c.args[0] for c in self.send.await_args_list]
-        self.assertEqual({p["event"]: json.loads(p["body"]) for p in packets}, {
-            248: {"roomIds": ["room"], "type": 1, "uid": "person"},
-            249: {"areas": ["area"], "type": 1, "uid": "person"},
-        })
+        await self.rooms.leave()
+        self.assertIsNone(self.rooms.room_id)
+        self.assertEqual(self.request.await_args.args[1], "/trs/room/v1/exit")
+        self.assertEqual(self.subscriptions(), [
+            {"roomIds": ["room"], "type": 1, "uid": "person"},
+            {"roomIds": ["other"], "type": 1, "uid": "person"},
+        ])
+
+    async def test_failed_auto_subscribe_query_does_not_stop_gateway(self):
+        self.bot.config.auto_subscribe_talk_rooms = True
+        await self.rooms.join("room")
+        self.profile_request.side_effect = OopzApiError("查询失败")
+        with self.assertLogs("oopz_sdk.client.bot", "ERROR"):
+            await self.bot.ws.on_open()
+        self.assertEqual(self.subscriptions(), [{"roomIds": ["room"], "type": 1, "uid": "person"}])
 
     async def test_rejected_entry_does_not_subscribe_or_exit(self):
         await self.bot.ws.on_open()
