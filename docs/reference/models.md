@@ -106,8 +106,6 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | 模型                          | 导入路径 | 说明                                                                |
 |-----------------------------|---|-------------------------------------------------------------------|
 | `JoinedAreaInfo`            | `oopz_sdk.models.JoinedAreaInfo` | 当前用户加入的域信息（`area_id`、`code`、`name`、`avatar`、`level` 等）。 |
-| `Subscriptions` | `oopz_sdk.models.Subscriptions` | 账号订阅的域 `areas` 和语音厅 `talk_rooms`。 |
-| `SubscribedTalkRoom` | `oopz_sdk.models.SubscribedTalkRoom` | 账号订阅的语音厅（`room_id`、`name`、`code`、`avatar`、`owner`）。 |
 | `AreaInfo`                  | `oopz_sdk.models.AreaInfo` | 域详细信息，含 `role_list`、`area_role_infos`、`subscribed` 等。 |
 | `AreaRole`                  | `oopz_sdk.models.area.AreaRole` | 域内单个身份组（`role_id`、`name`、`type`、`sort` 等）。 |
 | `AreaRoleInfo`              | `oopz_sdk.models.area.AreaRoleInfo` | 当前用户在域内的角色与权限（`is_owner`、`max_role`、`roles`、`privilege_keys`）。 |
@@ -155,6 +153,8 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | `Profile`           | 用户完整资料，包含设置与隐私选项。                                 |
 | `PlayingState`      | 用户当前动态的展示类型、游戏文案与图标、游戏时间、音乐软件、歌名。 |
 | `UserLevelInfo`     | 用户等级信息。                                           |
+| `Subscriptions` | 账号订阅的域 `areas` 和语音厅 `talk_rooms`。 |
+| `SubscribedTalkRoom` | 账号订阅的语音厅，字段：`room_id`、`name`、`code`、`avatar`、`owner`。 |
 | `Friendship`        | 好友关系，字段：`uid`、`name`、`online`。                                       |
 | `FriendshipRequest` | 好友请求记录。                                           |
 

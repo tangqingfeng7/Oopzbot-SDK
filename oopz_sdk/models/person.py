@@ -4,6 +4,7 @@ from typing import Any, Mapping
 
 from pydantic import Field, model_validator
 
+from .area import JoinedAreaInfo
 from .base import BaseModel
 
 from oopz_sdk.exceptions import OopzApiError
@@ -438,3 +439,20 @@ class UserRemarkNamesResponse(BaseModel):
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> "UserRemarkNamesResponse":
         return cls.model_validate(data)
+
+
+class SubscribedTalkRoom(BaseModel):
+    """账号订阅的语音厅。"""
+
+    room_id: str = Field(alias="id")
+    name: str = ""
+    code: str = ""
+    avatar: str = ""
+    owner: str = ""
+
+
+class Subscriptions(BaseModel):
+    """账号订阅的域和语音厅。"""
+
+    areas: list[JoinedAreaInfo] = Field(default_factory=list)
+    talk_rooms: list[SubscribedTalkRoom] = Field(default_factory=list)

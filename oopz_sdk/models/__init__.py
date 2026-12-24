@@ -38,6 +38,8 @@ from .person import (
     FriendshipRequest,
     PlayingState,
     Profile,
+    SubscribedTalkRoom,
+    Subscriptions,
     UserInfo,
     UserLevelInfo,
     UserRemarkNamesResponse,
@@ -45,7 +47,6 @@ from .person import (
 from .message import ChannelUnread, Message, MessageSendResult, PrivateSession, MessageEmojiItem, VoiceInteractionSticker
 from .moderation import TextMuteInterval, VoiceMuteInterval
 from .segment import build_segments, normalize_message_parts
-from .subscription import SubscribedTalkRoom, Subscriptions
 
 JsonObject = dict[str, object]
 JsonList = list[object]
