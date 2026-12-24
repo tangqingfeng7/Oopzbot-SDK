@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import pytest
 
@@ -61,6 +62,23 @@ def test_subscriptions_split_areas_and_talk_rooms() -> None:
     assert result.talk_rooms == [models.SubscribedTalkRoom(
         room_id="r1", code="1234", name="语音厅", avatar="https://example.com/a.png", owner="u2",
     )]
+
+
+def test_unreadable_talk_room_does_not_hide_areas(caplog) -> None:
+    service = _service(Person, [
+        {"id": None, "name": "缺少 ID", "itemType": "TALKROOM"},
+        {"id": "r1", "name": "短号类型不对", "code": 1234, "itemType": "TALKROOM"},
+        {"id": "r2", "name": "语音厅", "itemType": "TALKROOM"},
+        {"id": "a1", "name": "域", "owner": "u1", "itemType": "AREA"},
+    ])
+
+    with caplog.at_level(logging.WARNING, logger="oopz_sdk.services.person"):
+        result = asyncio.run(service.get_subscriptions())
+
+    assert [area.area_id for area in result.areas] == ["a1"]
+    assert [room.room_id for room in result.talk_rooms] == ["r2"]
+    assert len(caplog.records) == 2
+    assert "r1" in caplog.text
 
 
 @pytest.mark.parametrize("channel_type, max_member", [("TEXT", None), ("VOICE", 100), ("ARTICLE", None)])
