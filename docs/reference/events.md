@@ -161,13 +161,12 @@ async def on_reaction(ctx, event):
 
 ## `ChannelDeleteEvent`
 
-用于：`channel.delete`（15；旧版事件为 13）。
+用于：`channel.delete`（15）。
 
 | 字段        | 类型    | 说明           |
 |-----------|-------|--------------|
 | `area`    | `str` | 域 ID。        |
 | `channel` | `str` | 被删除频道 ID。    |
-| `ack_id`  | `str` | ACK ID，仅旧版事件 13 下发。 |
 | `type`    | `str` | 服务端下发的类型，目前观察到的是空字符串。 |
 | `is_no_people` | `bool` | 对应 `isNoPeople`，含义尚未确认。 |
 
@@ -280,6 +279,16 @@ Bot 被邀请上麦或被抱下麦时触发 `talk_room.mic_operate`（67），�
       "body": "{\"area\":\"01KP...\",\"channel\":\"01KP...\",\"persons\":[\"2ce1...\"],\"sound\":\"\",\"fromChannel\":\"\",\"fromArea\":\"\",\"activeNum\":1,\"sort\":99999}"
     }
     ```
+
+## `VoiceChannelMoveEvent`
+
+本账号被移到同一个域的其他语音频道时触发 `voice.move`（13）。SDK 不会自动进入新频道，需要跟过去时调用 `await bot.voice.join(area=event.area, channel=event.to_channel)`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `area` | `str` | 域 ID。 |
+| `from_channel` / `to_channel` | `str` | 原频道和目标频道 ID。 |
+| `type` | `str` | `MOVE_USER` 为只移动本账号，`MOVE_ALL_USERS` 为移动频道内的所有人。 |
 
 ## `ScreenShareEvent`
 

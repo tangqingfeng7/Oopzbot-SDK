@@ -191,7 +191,6 @@ def _delete_channel_event(
     Oopz:
         area    -> guild_id
         channel -> channel_id
-        ack_id  -> 原始删除确认/事件 ID
     """
     return {
         "id": _event_id(event),
@@ -203,7 +202,6 @@ def _delete_channel_event(
         "operator_id": "",
         "guild_id": event.area,
         "channel_id": event.channel,
-        "ack_id": event.ack_id,
         "original_event_name": event.event_name,
         "original_event_type": event.event_type
     }

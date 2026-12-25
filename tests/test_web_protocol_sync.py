@@ -17,6 +17,7 @@ from oopz_sdk.models.event import (
     ChannelDeleteEvent,
     MessageTopEvent,
     ScreenShareEvent,
+    VoiceChannelMoveEvent,
 )
 from oopz_sdk.services.channel import Channel
 from oopz_sdk.services.person import Person
@@ -101,11 +102,18 @@ def test_channel_create_events(code) -> None:
     )
 
 
-@pytest.mark.parametrize("code", [13, 15])
-def test_channel_delete_events(code) -> None:
-    event = _event(code, {"type": "", "area": "a1", "isNoPeople": False, "channel": "c1"})
+def test_channel_delete_event() -> None:
+    event = _event(15, {"type": "", "area": "a1", "isNoPeople": False, "channel": "c1"})
     assert isinstance(event, ChannelDeleteEvent)
     assert (event.event_name, event.area, event.channel) == ("channel.delete", "a1", "c1")
+
+
+def test_voice_move_event() -> None:
+    event = _event(13, {"area": "a1", "from": "c1", "to": "c2", "type": "MOVE_USER"})
+    assert isinstance(event, VoiceChannelMoveEvent)
+    assert (event.event_name, event.area, event.from_channel, event.to_channel, event.type) == (
+        "voice.move", "a1", "c1", "c2", "MOVE_USER",
+    )
 
 
 def test_message_top_events() -> None:

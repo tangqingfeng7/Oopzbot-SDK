@@ -419,6 +419,15 @@ class VoiceChannelPresenceEvent(Event):
             return 0
 
 
+class VoiceChannelMoveEvent(Event):
+    """本账号被移到同一个域的其他语音频道。"""
+
+    area: str = ""
+    from_channel: str = Field(default="", alias="from")
+    to_channel: str = Field(default="", alias="to")
+    type: str = ""
+
+
 class ChannelCreateEvent(Event):
     area: str = ""
     channel: str = ""
@@ -512,13 +521,12 @@ class ChannelCreateEvent(Event):
 
 
 class ChannelDeleteEvent(Event):
-    """频道删除事件（EVENT_AREA_CHANNEL_DELETE = 15，旧版为 EVENT_CHANNEL_DELETE = 13）。
+    """频道删除事件（EVENT_AREA_CHANNEL_DELETE = 15）。
 
     body 里常见字段：`area`、`channel`；其它字段按实际协议逐步加。
     """
     area: str = ""
     channel: str = ""
-    ack_id: str = Field(default="", alias="ackId")
     type: str = ""
     is_no_people: bool = Field(default=False, alias="isNoPeople")
 
@@ -528,7 +536,6 @@ class ChannelDeleteEvent(Event):
         normalized = Event.normalize_common_fields(data, model_name=cls.__name__)
         normalized["area"] = str(normalized.get("area") or "")
         normalized["channel"] = str(normalized.get("channel") or "")
-        normalized["ackId"] = str(normalized.get("ackId") or "")
         normalized["type"] = str(normalized.get("type") or "")
         normalized["isNoPeople"] = coerce_bool(normalized.get("isNoPeople"), default=False)
         return normalized

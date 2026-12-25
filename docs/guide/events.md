@@ -93,7 +93,7 @@ async def on_role_change(ctx, event):
 | `9`             | `message`              | `MessageEvent`              | 频道消息        |
 | `11`            | `moderation.voice_ban` | `AreaDisableEvent`          | 频道禁麦/语音限制事件 |
 | `12`            | `moderation.text_ban`  | `AreaDisableEvent`          | 频道禁言/文字限制事件 |
-| `13`            | `channel.delete`       | `ChannelDeleteEvent`        | 删除频道（旧版事件） |
+| `13`            | `voice.move`           | `VoiceChannelMoveEvent`     | 本账号被移到其他语音频道 |
 | `15`            | `channel.delete`       | `ChannelDeleteEvent`        | 删除频道        |
 | `18`            | `channel.update`       | `ChannelUpdateEvent`        | 频道设置变化      |
 | `19`            | `voice.leave`          | `VoiceChannelPresenceEvent` | 用户离开语音频道    |
