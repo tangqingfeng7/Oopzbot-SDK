@@ -121,7 +121,7 @@ async def on_role_change(ctx, event):
 
 ## 未知事件
 
-未知事件不会直接丢弃，而是转换为 `UnknownEvent`：
+未知事件不会直接丢弃，而是转换为 `UnknownEvent`。各编号的含义见 `oopz_sdk/config/constants.py` 中的 `EVENT_*` 常量。
 
 ```python
 from oopz_sdk.models.event import UnknownEvent
