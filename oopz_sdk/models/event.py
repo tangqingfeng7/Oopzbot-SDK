@@ -383,6 +383,16 @@ class TalkRoomMessageEvent(Event):
     wealth_level: int = Field(default=0, alias="wealthLevel")
 
 
+class TalkRoomMicEvent(Event):
+    """发给本账号的麦位通知。收到邀请或排麦获得同意时，把 token 传给 apply_mic() 才会上麦。"""
+
+    room_id: str = Field(alias="roomId")
+    seat_no: int = Field(default=0, alias="seatNo")
+    token: str = ""
+    operate_uid: str = Field(default="", alias="operateUid")
+    operate_type: str = Field(default="", alias="operateType")
+
+
 class VoiceChannelPresenceEvent(Event):
     model_config = ConfigDict(coerce_numbers_to_str=True)
 

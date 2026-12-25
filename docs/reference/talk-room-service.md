@@ -84,15 +84,14 @@ Bot 账号需要在厅里有相应的权限，没有权限时抛出 `OopzApiErro
 被邀请上麦或排麦获得同意时，平台会推送 `token`。带上它再调用一次 `apply_mic()` 才会真正上麦：
 
 ```python
-@bot.on("event_67")  # 被邀请上麦，或被抱下麦
-@bot.on("event_70")  # 排麦获得同意
+@bot.on("talk_room.mic_operate")  # 被邀请上麦，或被抱下麦
+@bot.on("talk_room.mic_approve")  # 排麦获得同意
 async def on_mic_token(ctx, event):
-    data = event.payload
-    if data.get("operateType") != "DOWN":
-        await ctx.bot.talk_rooms.apply_mic(data["roomId"], data["seatNo"], token=data["token"])
+    if event.operate_type != "DOWN":
+        await ctx.bot.talk_rooms.apply_mic(event.room_id, event.seat_no, token=event.token)
 ```
 
-`event_67` 的 `operateType` 为 `UP` 时是邀请，`DOWN` 时是抱下麦，`operateUid` 是操作人。SDK 不收发厅内音频，Bot 上麦后只占用麦位。
+两个事件的字段见 [TalkRoomMicEvent](events.md#talkroommicevent)。SDK 不收发厅内音频，Bot 上麦后只占用麦位。
 
 ## 事件订阅
 

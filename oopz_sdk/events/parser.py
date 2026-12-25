@@ -31,6 +31,8 @@ from oopz_sdk.config.constants import (
     EVENT_TALK_ROOM_ENTER,
     EVENT_TALK_ROOM_LEAVE,
     EVENT_TALK_ROOM_MESSAGE,
+    EVENT_TALK_ROOM_MIC_APPROVE,
+    EVENT_TALK_ROOM_MIC_OPERATE,
     EVENT_USER_ENTER_VOICE_CHANNEL,
     EVENT_USER_LEAVE_VOICE_CHANNEL,
     EVENT_USER_LOGIN_STATE_CHANGED,
@@ -58,6 +60,7 @@ from oopz_sdk.models.event import (
     ScreenShareEvent,
     ServerIdEvent,
     TalkRoomMessageEvent,
+    TalkRoomMicEvent,
     TalkRoomPresenceEvent,
     UnknownEvent,
     UserLoginStateEvent,
@@ -127,6 +130,8 @@ class EventParser:
         EVENT_TALK_ROOM_ENTER: EventSpec("talk_room.enter", TalkRoomPresenceEvent),
         EVENT_TALK_ROOM_LEAVE: EventSpec("talk_room.leave", TalkRoomPresenceEvent),
         EVENT_TALK_ROOM_MESSAGE: EventSpec("talk_room.message", TalkRoomMessageEvent),
+        EVENT_TALK_ROOM_MIC_OPERATE: EventSpec("talk_room.mic_operate", TalkRoomMicEvent),
+        EVENT_TALK_ROOM_MIC_APPROVE: EventSpec("talk_room.mic_approve", TalkRoomMicEvent),
 
         # 帖子
         EVENT_ARTICLE_AUDIT: EventSpec("article.audit", ArticleStatusEvent),

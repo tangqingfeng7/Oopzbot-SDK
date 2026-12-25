@@ -109,6 +109,8 @@ async def on_role_change(ctx, event):
 | `56`            | `message.private.edit` | `MessageEvent`              | 私信消息编辑      |
 | `57`            | `message.edit`         | `MessageEvent`              | 频道消息编辑      |
 | `64`            | `channel.create`       | `ChannelCreateEvent`        | 创建频道        |
+| `67`            | `talk_room.mic_operate` | `TalkRoomMicEvent`         | Bot 被邀请上麦或被抱下麦 |
+| `70`            | `talk_room.mic_approve` | `TalkRoomMicEvent`         | Bot 的排麦申请获得同意 |
 | `83`            | `talk_room.enter`      | `TalkRoomPresenceEvent`     | 进入语音厅或重连 |
 | `84`            | `talk_room.leave`      | `TalkRoomPresenceEvent`     | 退出语音厅 |
 | `86`            | `talk_room.message`    | `TalkRoomMessageEvent`      | 语音厅公屏消息 |

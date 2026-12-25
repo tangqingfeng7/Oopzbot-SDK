@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, call
 
-from oopz_sdk import OopzApiError, OopzBot, TalkRoomMessageEvent, TalkRoomPresenceEvent
+from oopz_sdk import OopzApiError, OopzBot, TalkRoomMessageEvent, TalkRoomMicEvent, TalkRoomPresenceEvent
 from oopz_sdk.client.ws import CloseInfo
 from oopz_sdk.models import TalkRoomMicMode, TextMuteInterval, VoiceMuteInterval
 from oopz_sdk.testing.factories import make_config
@@ -241,6 +241,32 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
         self.assertEqual((message.sender, message.msg_type, message.content), ("speaker", "CHAT", "你好"))
         self.request.assert_awaited_once_with(
             "POST", "/trs/chat/v1/sendMessage", body={"roomId": "room", "content": "欢迎"}
+        )
+
+    async def test_mic_events_carry_token_for_apply_mic(self):
+        events = []
+
+        @self.bot.on("talk_room.mic_operate")
+        @self.bot.on("talk_room.mic_approve")
+        async def receive(ctx, event):
+            events.append(event)
+
+        operate = {"roomId": "room", "operateUid": "manager", "uid": "person", "seatNo": 3}
+        for code, body in (
+            (67, {**operate, "operateType": "UP", "token": "invite"}),
+            (67, {**operate, "operateType": "DOWN"}),
+            (70, {"roomId": "room", "token": "approve", "seatNo": 5}),
+        ):
+            await self.bot.ws.on_message(json.dumps({"event": code, "body": json.dumps(body)}))
+
+        self.assertTrue(all(isinstance(event, TalkRoomMicEvent) for event in events))
+        self.assertEqual(
+            [(e.event_name, e.room_id, e.seat_no, e.token, e.operate_type, e.operate_uid) for e in events],
+            [
+                ("talk_room.mic_operate", "room", 3, "invite", "UP", "manager"),
+                ("talk_room.mic_operate", "room", 3, "", "DOWN", "manager"),
+                ("talk_room.mic_approve", "room", 5, "approve", "", ""),
+            ],
         )
 
     def reply(self, data):

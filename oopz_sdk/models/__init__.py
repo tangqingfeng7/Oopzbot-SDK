@@ -30,7 +30,7 @@ from .channel import (ChannelSetting, ChannelType,
                       VoiceChannelMemberInfo)
 from .general import DailySpeech
 from .event import (
-    Event, MessageEvent, TalkRoomMessageEvent, TalkRoomPresenceEvent,
+    Event, MessageEvent, TalkRoomMessageEvent, TalkRoomMicEvent, TalkRoomPresenceEvent,
     VoiceDisconnectedEvent, VoicePlayEndEvent,
 )
 from .person import (
@@ -102,6 +102,7 @@ __all__ = [
     "TalkRoomSummary",
     "TalkRoomUserState",
     "TalkRoomMessageEvent",
+    "TalkRoomMicEvent",
     "TalkRoomPresenceEvent",
     "VoiceDisconnectedEvent",
     "VoicePlayEndEvent",
