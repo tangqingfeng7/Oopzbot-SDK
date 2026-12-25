@@ -27,7 +27,7 @@
 
 ### Bot 和语音
 
-- 新增 `bot.talk_rooms`，支持进退娱乐派对语音厅、重连后重新订阅和收发公屏文字。原来的 `event_83`、`event_84`、`event_86` 分别改用 `talk_room.enter`、`talk_room.leave`、`talk_room.message`。进厅事件的 `method` 可区分正常进入和重连。
+- 新增 `bot.talk_rooms`，支持进退娱乐派对语音厅、重连后重新订阅和收发公屏文字。进厅事件的 `method` 可区分正常进入和重连。
 - `bot.talk_rooms` 可以查询厅信息、成员、麦位、排麦队列和榜单，管理厅设置、角色、禁言、封禁和上下麦，也可以进入有密码的厅。不再需要的厅用 `unsubscribe()` 取消订阅。
 - Bot 被邀请上麦或被抱下麦时触发 `talk_room.mic_operate`，排麦获得同意时触发 `talk_room.mic_approve`。
 - `oopz_sdk/config/constants.py` 补全网页端定义的事件编号。没有建模的事件仍以 `event_{编号}` 触发。
