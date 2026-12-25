@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 import json
 
 import pytest
@@ -13,6 +14,7 @@ from oopz_sdk.exceptions import OopzApiError
 from oopz_sdk.models.area import ChannelGroupInfo, ChannelInfo
 from oopz_sdk.models.base import BaseModel
 from oopz_sdk.services.area import AreaService
+from oopz_sdk.services.person import Person
 from oopz_sdk.state.cache import CacheStore
 from oopz_sdk.testing.factories import make_config
 from oopz_sdk.transport.http import HttpResponse, HttpTransport
@@ -117,7 +119,7 @@ class _FakeAreaTransport:
 
 
 def _area(area_id: str, name: str) -> dict:
-    return {"id": area_id, "name": name, "owner": "owner-1"}
+    return {"id": area_id, "name": name, "owner": "owner-1", "itemType": "AREA"}
 
 
 def test_populate_names_survives_empty_channel_group() -> None:
@@ -135,7 +137,9 @@ def test_populate_names_survives_empty_channel_group() -> None:
             ],
         },
     )
-    service = AreaService(object(), config, transport, object(), CacheStore(config))
+    cache = CacheStore(config)
+    owner = SimpleNamespace(person=Person(object(), config, transport, object(), cache))
+    service = AreaService(owner, config, transport, object(), cache)
 
     areas: list[tuple[str, str]] = []
     channels: list[tuple[str, str]] = []

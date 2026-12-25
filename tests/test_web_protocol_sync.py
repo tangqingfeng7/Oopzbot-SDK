@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import pytest
 
@@ -17,8 +18,8 @@ from oopz_sdk.models.event import (
     MessageTopEvent,
     ScreenShareEvent,
 )
-from oopz_sdk.services.area import AreaService
 from oopz_sdk.services.channel import Channel
+from oopz_sdk.services.person import Person
 from oopz_sdk.state.cache import CacheStore
 
 
@@ -43,22 +44,41 @@ def _event(event: int, body: dict):
     return EventParser().parse({"time": "1", "event": event, "body": json.dumps(body)})
 
 
-def test_joined_areas_use_current_endpoint_and_skip_other_items() -> None:
+def test_subscriptions_split_areas_and_talk_rooms() -> None:
     area = {
         "id": "a1", "code": "1", "name": "域", "avatar": "", "owner": "u1",
         "groupID": "", "groupName": "", "itemType": "AREA", "areaLevel": 2,
     }
-    service = _service(AreaService, [area, {"id": "r1", "name": "其它", "itemType": "ROOM"}])
+    room = {
+        "id": "r1", "code": "1234", "name": "语音厅", "avatar": "https://example.com/a.png", "owner": "u2",
+        "groupID": "", "groupName": "", "itemType": "TALKROOM", "areaLevel": 0,
+    }
+    service = _service(Person, [room, area, {"id": "x1", "name": "其它", "itemType": "ROOM"}])
 
-    result = asyncio.run(service.get_joined_areas())
+    result = asyncio.run(service.get_subscriptions())
 
-    assert service._request_data.calls[0][:2] == ("GET", "/trs/subscribe/v1/list")
-    assert [(x.area_id, x.level) for x in result] == [("a1", 2)]
+    assert [call[:2] for call in service._request_data.calls] == [("GET", "/trs/subscribe/v1/list")]
+    assert result.areas == [models.JoinedAreaInfo(area_id="a1", code="1", name="域", owner="u1", level=2)]
+    assert result.talk_rooms == [models.SubscribedTalkRoom(
+        room_id="r1", code="1234", name="语音厅", avatar="https://example.com/a.png", owner="u2",
+    )]
 
 
-def test_joined_area_still_accepts_legacy_level() -> None:
-    info = models.JoinedAreaInfo.from_api({"id": "a", "name": "n", "owner": "u", "level": 3})
-    assert info.level == 3
+def test_unreadable_talk_room_does_not_hide_areas(caplog) -> None:
+    service = _service(Person, [
+        {"id": None, "name": "缺少 ID", "itemType": "TALKROOM"},
+        {"id": "r1", "name": "短号类型不对", "code": 1234, "itemType": "TALKROOM"},
+        {"id": "r2", "name": "语音厅", "itemType": "TALKROOM"},
+        {"id": "a1", "name": "域", "owner": "u1", "itemType": "AREA"},
+    ])
+
+    with caplog.at_level(logging.WARNING, logger="oopz_sdk.services.person"):
+        result = asyncio.run(service.get_subscriptions())
+
+    assert [area.area_id for area in result.areas] == ["a1"]
+    assert [room.room_id for room in result.talk_rooms] == ["r2"]
+    assert len(caplog.records) == 2
+    assert "r1" in caplog.text
 
 
 @pytest.mark.parametrize("channel_type, max_member", [("TEXT", None), ("VOICE", 100), ("ARTICLE", None)])

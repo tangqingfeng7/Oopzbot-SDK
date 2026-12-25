@@ -210,6 +210,8 @@ class OopzConfig:
 
     auto_subscribe_joined_areas: bool = False # 加入后自动请求账号加入的所有域, 然后向websocket注册加入的域, 接受来自域的事件
 
+    auto_subscribe_talk_rooms: bool = False # 每次连接网关后订阅账号订阅的所有语音厅的事件，不会自动进厅
+
     onebot_v11: OneBotV11Config = field(default_factory=OneBotV11Config)
     onebot_v12: OneBotV12Config = field(default_factory=OneBotV12Config)
     _auth_relogin: Any = field(default=None, init=False, repr=False, compare=False)

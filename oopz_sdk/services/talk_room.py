@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING
 
 from oopz_sdk.models import OperationResult
@@ -8,6 +9,8 @@ from oopz_sdk.services import BaseService, _require_non_empty_str
 
 if TYPE_CHECKING:
     from oopz_sdk.client.bot import OopzBot
+
+logger = logging.getLogger(__name__)
 
 
 class TalkRoom(BaseService):
@@ -19,7 +22,6 @@ class TalkRoom(BaseService):
         super().__init__(owner, config, transport, signer, cache)
         self._lock = asyncio.Lock()
         self._room_id: str | None = None
-        self._added_subscription: str | None = None
         self._gateway_open = False
 
     @property
@@ -30,8 +32,13 @@ class TalkRoom(BaseService):
     async def _on_open(self) -> None:
         async with self._lock:
             self._gateway_open = True
-            if self._room_id is not None:
+            if self._room_id is None:
+                return
+            try:
                 await self._bot.ws.send_subscribe_talk_room_events([self._room_id])
+            except Exception as exc:
+                # 抛给网关会被当成致命错误。连接已断开，网关重连后会再次订阅。
+                logger.warning("订阅语音厅事件失败，等待网关重连: %s", exc)
 
     def _on_close(self) -> None:
         self._gateway_open = False
@@ -44,15 +51,10 @@ class TalkRoom(BaseService):
                 raise RuntimeError("Bot 正在停止，无法进入语音厅")
             if self._room_id == room_id:
                 return
-            if self._room_id is not None or self._added_subscription is not None:
+            if self._room_id is not None:
                 raise RuntimeError("请先调用 talk_rooms.leave() 退出当前语音厅")
 
             me = await self._bot.person.get_self_detail()
-            # 进厅会自动添加账号订阅，退厅时保留原先已订阅的厅。
-            items = await self._request_data("GET", "/trs/subscribe/v1/list")
-            subscribed = any(
-                item.get("itemType") == "TALKROOM" and item["id"] == room_id for item in items
-            )
             await self.transport.request_json(
                 "POST", "/trs/room/v1/enter",
                 body={
@@ -64,8 +66,6 @@ class TalkRoom(BaseService):
                 },
             )
             self._room_id = room_id
-            if not subscribed:
-                self._added_subscription = room_id
             if self._gateway_open:
                 try:
                     await self._bot.ws.send_subscribe_talk_room_events([room_id])
@@ -74,28 +74,24 @@ class TalkRoom(BaseService):
                     raise
 
     async def _exit(self) -> None:
-        if self._room_id is not None:
-            await self.transport.request_json(
-                "POST", "/trs/room/v1/exit", body={"roomId": self._room_id}
-            )
-            self._room_id = None
-        if self._added_subscription is not None:
-            await self.transport.request_json(
-                "POST", "/trs/subscribe/v1/cancel", body={"roomId": self._added_subscription}
-            )
-            self._added_subscription = None
+        await self.transport.request_json(
+            "POST", "/trs/room/v1/exit", body={"roomId": self._room_id}
+        )
+        self._room_id = None
 
     async def leave(self) -> None:
-        """退出当前语音厅，取消本次进厅添加的订阅。"""
+        """退出当前语音厅，保留进厅时平台添加的账号订阅。"""
         async with self._lock:
             room_id = self._room_id
-            try:
-                await self._exit()
-            finally:
-                # 账号订阅清理失败时，当前连接仍要停止接收已退出的厅的事件。
-                ws = self._bot.ws
-                if room_id and self._room_id is None and self._gateway_open and not ws.transport.closed:
-                    await ws.send_subscribe_talk_room_events([room_id], subscribe=False)
+            if room_id is None:
+                return
+            await self._exit()
+            # 退厅后账号仍订阅该厅，自动订阅打开时继续接收它的事件。
+            if self._config.auto_subscribe_talk_rooms:
+                return
+            ws = self._bot.ws
+            if self._gateway_open and not ws.transport.closed:
+                await ws.send_subscribe_talk_room_events([room_id], subscribe=False)
 
     async def send_message(self, room_id: str, content: str) -> OperationResult:
         """向指定语音厅的公屏发送文字。"""

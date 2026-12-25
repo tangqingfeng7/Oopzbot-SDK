@@ -19,18 +19,10 @@ class JoinedAreaInfo(BaseModel):
     code: str = ""
     name: str = ""
     avatar: str = ""
-    banner: str = ""
-    # 当前接口返回 `areaLevel`，旧接口返回 `level`
-    level: int = Field(
-        default=0,
-        validation_alias=AliasChoices("areaLevel", "level"),
-        serialization_alias="level",
-    )
-    item_type: str = Field(default="AREA", alias="itemType")
+    level: int = Field(default=0, alias="areaLevel")
     owner: str = ""
     group_id: str = Field(default="", alias="groupID")
     group_name: str = Field(default="", alias="groupName")
-    subscript: int = 0
 
     @model_validator(mode="after")
     def validate_required_fields(self) -> "JoinedAreaInfo":

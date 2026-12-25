@@ -111,15 +111,7 @@ class AreaService(BaseService):
         self
     ) -> list[models.JoinedAreaInfo]:
         """获取当前用户已加入（订阅）的域列表。"""
-        url_path = "/trs/subscribe/v1/list"
-        data = await self._request_data("GET", url_path)
-        result: list[models.JoinedAreaInfo] = []
-        for i, item in enumerate(data):
-            # 该列表按 itemType 区分条目类型，这里只要域
-            if isinstance(item, dict) and item.get("itemType", "AREA") != "AREA":
-                continue
-            result.append(models.JoinedAreaInfo.from_api(item))
-        return result
+        return (await self._bot.person.get_subscriptions()).areas
 
     async def get_area_operate_logs(
             self,

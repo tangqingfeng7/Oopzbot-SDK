@@ -871,6 +871,16 @@ class OneBotTest(IsolatedAsyncioTestCase):
         response = await self.v11.call_action("get_group_info", {"group_id": group_id})
         assert response["status"] == "failed" and response["message"] == "denied"
 
+    async def test_v12_guild_list_contains_only_areas(self) -> None:
+        self.bot.person._request_data = AsyncMock(return_value=[
+            {"id": "room", "itemType": "TALKROOM"},
+            {"id": "a", "name": "域", "code": "1", "avatar": "pic", "owner": "u", "itemType": "AREA", "areaLevel": 2},
+        ])
+        self.assertEqual(await self.v12.get_guild_list({}), [{
+            "guild_id": "a", "guild_name": "域",
+            "extra": {"code": "1", "avatar": "pic", "level": 2, "owner": "u"},
+        }])
+
     async def test_v11_member_and_friend_queries_use_login_id(self) -> None:
         uid = self.bot.config.person_uid
         adapter = self.v11
