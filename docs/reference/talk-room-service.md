@@ -36,7 +36,7 @@ for room in subs.talk_rooms:
 | `get_room_info(room_id)` | `TalkRoomInfo`，厅名、公告、上麦模式、热度和角色列表等。 |
 | `get_room_members(room_id, page=0)` | `TalkRoomMembersPage`，正在厅里的用户。 |
 | `get_room_fans(room_id, page=0, online_only=False)` | `TalkRoomMembersPage`，厅粉丝。 |
-| `get_role_members(room_id, page=0)` | `TalkRoomMembersPage`，厅主、管理等有角色的成员。 |
+| `get_role_members(room_id, page=0)` | `TalkRoomMembersPage`，厅主、管理等有角色的成员，需要管理权限。 |
 | `get_user_state(room_id, uid)` | `TalkRoomUserState`，用户的角色，是否被禁言、禁麦，是否在厅里、在麦上。 |
 | `get_user_rooms(uids)` | `dict[str, TalkRoomSummary]`，每个用户当前所在的厅，不在厅里的用户不会出现。 |
 | `get_mic_seats(room_id)` | `list[TalkRoomMicSeat]`，所有麦位。 |
