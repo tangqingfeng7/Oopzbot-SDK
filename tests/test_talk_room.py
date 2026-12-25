@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, call
 
 from oopz_sdk import OopzApiError, OopzBot, TalkRoomMessageEvent, TalkRoomPresenceEvent
 from oopz_sdk.client.ws import CloseInfo
+from oopz_sdk.models import TalkRoomMicMode, TextMuteInterval, VoiceMuteInterval
 from oopz_sdk.testing.factories import make_config
 from oopz_sdk.transport.ws import WebSocketClosedError
 
@@ -241,3 +242,211 @@ class TalkRoomTests(IsolatedAsyncioTestCase):
         self.request.assert_awaited_once_with(
             "POST", "/trs/chat/v1/sendMessage", body={"roomId": "room", "content": "欢迎"}
         )
+
+    def reply(self, data):
+        self.request.reset_mock()
+        self.request.return_value = {"status": True, "data": data}
+
+    async def test_join_sends_encoded_password(self):
+        await self.rooms.join("room", "123456")
+        self.assertEqual(self.request.await_args.kwargs["body"]["password"], "MTIzNDU2")
+
+    async def test_unsubscribing_current_room_also_leaves_it(self):
+        await self.bot.ws.on_open()
+        await self.rooms.join("room")
+        self.request.side_effect = OopzApiError("取消失败")
+        with self.assertRaises(OopzApiError):
+            await self.rooms.unsubscribe("room")
+        self.assertEqual(self.rooms.room_id, "room")
+
+        self.request.side_effect = None
+        self.assertTrue((await self.rooms.unsubscribe("room")).ok)
+        self.assertIsNone(self.rooms.room_id)
+        self.assertEqual([body["type"] for body in self.subscriptions()], [1, 0])
+        await self.rooms.leave()
+        self.assertEqual(self.request.await_args_list[-1], call(
+            "POST", "/trs/subscribe/v1/cancel", body={"roomId": "room"}
+        ))
+
+    async def test_unsubscribing_another_room_keeps_current_room(self):
+        await self.rooms.join("room")
+        await self.rooms.unsubscribe("other")
+        self.send.assert_not_awaited()
+
+        await self.bot.ws.on_open()
+        await self.rooms.unsubscribe("other")
+        self.assertEqual(self.rooms.room_id, "room")
+        self.assertEqual(self.subscriptions()[-1], {"roomIds": ["other"], "type": 0, "uid": "person"})
+
+        self.send.side_effect = ConnectionResetError("连接已断开")
+        with self.assertLogs("oopz_sdk.services.talk_room", "WARNING"):
+            self.assertTrue((await self.rooms.unsubscribe("other")).ok)
+
+    async def test_operations_send_the_same_requests_as_web_client(self):
+        rooms = self.rooms
+        target, member, seat = {"target": "u"}, {"targetId": "u"}, {"targetId": "u", "seatNo": 3}
+        for operation, path, body in [
+            (rooms.edit_room("room", name=" 新名 ", announcement=""), "room/v1/edit",
+             {"name": "新名", "announcement": ""}),
+            (rooms.set_mic_mode("room", TalkRoomMicMode.SNATCH), "room/v1/micMode", {"micMode": "SNATCH"}),
+            (rooms.set_mic_mode("room", "QUEUE"), "room/v1/micMode", {"micMode": "QUEUE"}),
+            (rooms.set_room_password("room", "123456"), "room/v1/password", {"password": "MTIzNDU2"}),
+            (rooms.set_room_password("room", ""), "room/v1/password", {"password": ""}),
+            (rooms.set_user_role("room", "u", 14003), "role/v1/bind", {**target, "roleId": 14003}),
+            (rooms.mute_user("room", "u"), "text/v1/disable", {**target, "duration": 300}),
+            (rooms.mute_user("room", "u", TextMuteInterval.D7), "text/v1/disable", {**target, "duration": 604800}),
+            (rooms.unmute_user("room", "u"), "text/v1/able", target),
+            (rooms.mute_mic("room", "u", VoiceMuteInterval.S60), "micphone/v1/disable", {**target, "duration": 60}),
+            (rooms.mute_mic("room", "u", 30), "micphone/v1/disable", {**target, "duration": 3600}),
+            (rooms.mute_mic("room", "u", None), "micphone/v1/disable", {**target, "duration": 300}),
+            (rooms.unmute_mic("room", "u"), "micphone/v1/able", target),
+            (rooms.remove_from_room("room", "u"), "room/v1/remove", target),
+            (rooms.block_user_in_room("room", "u"), "room/v1/ban", target),
+            (rooms.unblock_user_in_room("room", "u"), "room/v1/unblock", target),
+            (rooms.invite_to_mic("room", "u", 3), "mic/v1/invite", seat),
+            (rooms.remove_from_mic("room", "u", 3), "mic/v1/kick", seat),
+            (rooms.clear_mic_seats("room"), "mic/v1/clear", {}),
+            (rooms.reset_charm("room"), "room/v1/resetAttractive", {}),
+            (rooms.reset_charm("room", 3), "room/v1/resetAttractive", {"seatNo": 3}),
+            (rooms.approve_mic("room", "u", 3), "mic/v1/approve", seat),
+            (rooms.remove_from_mic_queue("room", "u"), "micQueue/v1/remove", member),
+            (rooms.clear_mic_queue("room"), "micQueue/v1/clear", {}),
+            (rooms.cancel_mic_apply("room"), "micQueue/v1/cancel", {}),
+            (rooms.reject_mic_invite("room", "u"), "mic/v1/reject", member),
+            (rooms.leave_mic("room", 3), "mic/v1/down", {"seatNo": 3}),
+        ]:
+            with self.subTest(path=path, body=body):
+                self.request.reset_mock()
+                self.assertTrue((await operation).ok)
+                self.request.assert_awaited_once_with(
+                    "POST", f"/trs/{path}", body={"roomId": "room", **body}
+                )
+
+    async def test_edit_room_keeps_fields_that_are_not_passed(self):
+        for changes, expected in [
+            ({"name": "新名"}, {"name": "新名", "announcement": "旧公告"}),
+            ({"announcement": ""}, {"name": "旧名", "announcement": ""}),
+        ]:
+            with self.subTest(changes=changes):
+                self.reply({"roomId": "room", "name": "旧名", "announcement": "旧公告"})
+                await self.rooms.edit_room("room", **changes)
+                self.assertEqual(self.request.await_args, call(
+                    "POST", "/trs/room/v1/edit", body={"roomId": "room", **expected}
+                ))
+
+    async def test_invalid_arguments_do_not_send_requests(self):
+        rooms = self.rooms
+        for operation in [
+            rooms.unsubscribe(" "), rooms.get_room_info(""), rooms.edit_room("room"),
+            rooms.edit_room("room", name=" "), rooms.set_mic_mode("room", "FREE"),
+            rooms.set_room_password("room", "abc"), rooms.set_room_password("room", "1" * 16),
+            rooms.set_room_password("room", "１２３"), rooms.get_room_members("room", -1),
+            rooms.get_charm_rank("room", "year"), rooms.mute_user("room", ""), rooms.invite_to_mic("room", "u", 0),
+            rooms.apply_mic("room", 0),
+        ]:
+            with self.subTest(operation=operation.__qualname__), self.assertRaises(ValueError):
+                await operation
+        self.request.assert_not_awaited()
+
+    async def test_room_info_and_password(self):
+        self.reply({
+            "roomId": "room", "name": "厅", "code": "123", "bgImg": "bg", "micMode": "QUEUE", "isLock": True,
+            "hotNum": 321, "hourlyRank": {"rank": 2, "lastHourRank": 5, "distanceHeat": 90}, "eventCdnState": "ON",
+            "roleList": [{"roleId": 14001, "roleName": "厅主", "level": 9, "privilegesIds": ["USER_BLOCK"]}],
+        })
+        info = await self.rooms.get_room_info("room")
+        self.request.assert_awaited_once_with("GET", "/trs/room/v1/info", params={"roomId": "room"}, body=None)
+        self.assertEqual((info.room_id, info.background, info.mic_mode, info.is_locked, info.hot_num),
+                         ("room", "bg", "QUEUE", True, "321"))
+        self.assertEqual((info.hourly_rank.rank, info.hourly_rank.distance_heat, info.event_cdn_state), (2, 90, "ON"))
+        self.assertEqual((info.roles[0].role_id, info.roles[0].name, info.roles[0].privilege_ids),
+                         (14001, "厅主", ["USER_BLOCK"]))
+
+        self.reply({"roomId": "room", "hourlyRank": None, "roleList": None})
+        info = await self.rooms.get_room_info("room")
+        self.assertEqual((info.hourly_rank.rank, info.roles, info.event_cdn_state), (0, [], ""))
+
+        for data, password in [("MTIzNDU2", "123456"), ("", ""), (None, "")]:
+            self.reply(data)
+            self.assertEqual(await self.rooms.get_room_password("room"), password)
+
+    async def test_member_pages(self):
+        for query, method, path, sent, data, expected in [
+            (lambda: self.rooms.get_room_members("room"), "POST", "/trs/room/v1/livingList", {"page": 0},
+             {"livingList": [{"uid": "u", "roleId": 1, "wealthLevel": 2, "contribution": 30, "tags": ["t"]}],
+              "count": 9, "pageSize": 50}, (1, 2, "30", ["t"], 9, None)),
+            (lambda: self.rooms.get_room_fans("room", 1), "POST", "/trs/room/v1/getFansList", {"page": 1, "type": 2},
+             {"fansList": [{"uid": "u"}], "allCount": 8, "onlineCount": 3}, (None, None, None, [], 8, 3)),
+            (lambda: self.rooms.get_room_fans("room", online_only=True), "POST", "/trs/room/v1/getFansList",
+             {"page": 0, "type": 1}, {"fansList": [{"uid": "u"}]}, (None, None, None, [], 0, None)),
+            (lambda: self.rooms.get_role_members("room"), "GET", "/trs/role/v1/nonAudience/users",
+             {"page": 0, "hasDefaultRole": "false"}, {"roleList": [{"uid": "u", "roleId": 1}], "total": 1},
+             (1, None, None, [], 1, None)),
+        ]:
+            with self.subTest(path=path, sent=sent):
+                self.reply(data)
+                page = await query()
+                key, other = ("params", "body") if method == "GET" else ("body", "params")
+                self.request.assert_awaited_once_with(
+                    method, path, **{key: {"roomId": "room", **sent}, other: None}
+                )
+                member = page.members[0]
+                self.assertEqual(member.uid, "u")
+                self.assertEqual((member.role_id, member.wealth_level, member.contribution, member.tags,
+                                  page.total_count, page.online_count), expected)
+
+    async def test_user_rooms_are_queried_in_batches(self):
+        self.request.side_effect = [
+            {"status": True, "data": {"userRooms": {"u0": {"roomId": "room", "name": "厅"}, "u1": {"roomId": ""}, "u2": None}}},
+            {"status": True, "data": {"userRooms": None}},
+        ]
+        uids = [f"u{i}" for i in range(41)]
+        rooms = await self.rooms.get_user_rooms(uids)
+        self.assertEqual({uid: room.name for uid, room in rooms.items()}, {"u0": "厅"})
+        self.assertEqual([c.kwargs["body"]["uids"] for c in self.request.await_args_list], [uids[:40], uids[40:]])
+        self.assertEqual(await self.rooms.get_user_rooms([]), {})
+
+    async def test_user_state_blocks_and_ranks(self):
+        self.reply({"roleId": 1, "isHigher": True, "isMuted": True, "mutedToLeft": 1700000000, "isLiving": True})
+        state = await self.rooms.get_user_state("room", "u")
+        self.request.assert_awaited_once_with(
+            "POST", "/trs/role/v1/compare", params=None, body={"roomId": "room", "target": "u"}
+        )
+        self.assertEqual((state.is_higher, state.mic_muted, state.mic_muted_until, state.text_muted, state.in_room),
+                         (True, True, 1700000000, False, True))
+
+        self.reply([{"uid": "u", "name": "用户"}])
+        self.assertEqual([(u.uid, u.name) for u in await self.rooms.get_room_blocks("room")], [("u", "用户")])
+
+        for query, path in [(self.rooms.get_contribution_rank, "contribution"), (self.rooms.get_charm_rank, "charm")]:
+            self.reply({"ranks": [{"uid": "u", "rank": 1, "val": 12000, "valFormat": "1.2万"}], "pageSize": 50})
+            item, = await query("room", "week", 1)
+            self.request.assert_awaited_once_with("GET", f"/trs/rank/v1/{path}", params={
+                "roomId": "room", "page": 1, "cycleType": "week",
+            }, body=None)
+            self.assertEqual((item.uid, item.rank, item.value, item.value_text), ("u", 1, 12000, "1.2万"))
+
+    async def test_mic_seats_queue_and_apply(self):
+        self.reply([{"seatNo": 1, "uid": "u", "charm": 5, "disableVoiceTo": 1700000000}, {"seatNo": 2}])
+        first, second = await self.rooms.get_mic_seats("room")
+        self.assertEqual((first.seat_no, first.uid, first.charm, first.mic_muted_until), (1, "u", "5", 1700000000))
+        self.assertEqual((second.seat_no, second.uid), (2, ""))
+
+        self.reply([{"uid": "u", "wealthLevel": 4}])
+        self.assertEqual([(m.uid, m.wealth_level) for m in await self.rooms.get_mic_queue("room")], [("u", 4)])
+        self.reply(None)
+        self.assertEqual(await self.rooms.get_mic_queue("room"), [])
+        self.reply({})
+        with self.assertRaises(OopzApiError):
+            await self.rooms.get_mic_queue("room")
+
+        for args, kwargs, body, data, expected in [
+            ((), {}, {"specifiedSeat": False}, {"mod": 1}, (True, 0)),
+            ((3,), {"token": "t"}, {"specifiedSeat": True, "seatNo": 3, "token": "t"}, {"mod": 0, "seatNo": 3}, (False, 3)),
+        ]:
+            self.reply(data)
+            result = await self.rooms.apply_mic("room", *args, **kwargs)
+            self.request.assert_awaited_once_with(
+                "POST", "/trs/mic/v1/up/apply", params=None, body={"roomId": "room", **body}
+            )
+            self.assertEqual((result.in_queue, result.seat_no), expected)

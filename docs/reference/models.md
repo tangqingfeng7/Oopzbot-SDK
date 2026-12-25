@@ -158,6 +158,23 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | `Friendship`        | 好友关系，字段：`uid`、`name`、`online`。                                       |
 | `FriendshipRequest` | 好友请求记录。                                           |
 
+## 语音厅
+
+由 [TalkRoom Service](talk-room-service.md) 返回。禁言和禁麦的到期时间是秒级时间戳，未禁言、未禁麦时为 `0`。
+
+| 模型 | 说明 |
+| --- | --- |
+| `TalkRoomInfo` | 语音厅详情。含 `TalkRoomSummary` 的字段，以及背景图 `background`、公告 `announcement`、上麦模式 `mic_mode`、是否上锁 `is_locked`、热度 `hot_num`、小时榜 `hourly_rank`、角色列表 `roles`，以及是否通过 CDN 分发消息 `event_cdn_state`（`ON`、`OFF`，平台没有返回时为空）。 |
+| `TalkRoomSummary` | 语音厅的基本信息，字段：`room_id`、`name`、短号 `code`、`avatar`、`category`。 |
+| `TalkRoomRole` | 厅内角色，字段：`role_id`、`name`、`level`、权限列表 `privilege_ids`，例如 `USER_DISABLE_TEXT`。 |
+| `TalkRoomHourlyRank` | 小时榜名次，字段：`rank`、上小时名次 `last_hour_rank`、与前一名或上榜的热度差 `distance_heat`。 |
+| `TalkRoomMembersPage` | 成员分页结果，字段：`members`、`total_count`、`page_size`。`online_count` 仅查询粉丝时有值。 |
+| `TalkRoomMember` | 列表中的用户，字段：`uid`、`role_id`、`wealth_level`、`contribution`、`tags`。接口没有返回的字段为 `None`。 |
+| `TalkRoomUserState` | 用户在厅内的状态。含 `role_id`、当前账号等级是否高于对方 `is_higher`、`text_muted`、`text_muted_until`、`mic_muted`、`mic_muted_until`、`in_room`、`on_mic`。 |
+| `TalkRoomMicSeat` | 麦位，字段：`seat_no`、`uid`、魅力值 `charm`、`mic_muted_until`。麦位没人时 `uid` 为空。 |
+| `TalkRoomMicApplyResult` | 申请上麦的结果。`in_queue` 为 `True` 时进入排麦队列，否则已上到 `seat_no` 号麦。 |
+| `TalkRoomRankItem` | 榜单上的用户，字段：`uid`、`rank`、数值 `value`、展示用的文字 `value_text`。 |
+
 ## 通用
 
 | 模型                  | 说明                                                                    |
@@ -175,8 +192,9 @@ Segment 分段类型不是 Pydantic 模型，不提供 `model_dump()` 或 `to_di
 | 枚举                  | 说明                                              |
 |---------------------|-------------------------------------------------|
 | `ChannelType`       | 频道类型，`TEXT` / `VOICE` / `AUDIO` / `ARTICLE`（`AUDIO` 是 `VOICE` 的旧别名，`ARTICLE` 为帖子频道）。     |
-| `TextMuteInterval`  | `Moderation.mute_user(...)` 用的预设禁言时长（`S60` / `M5` / `H1` / `D1` / `D3` / `D7`，对应 60 秒、5 分钟、1 小时、1 / 3 / 7 天）。 |
-| `VoiceMuteInterval` | `Moderation.mute_mic(...)` 用的预设禁麦时长（同上 `S60` / `M5` / `H1` / `D1` / `D3` / `D7`）。  |
+| `TextMuteInterval`  | `Moderation.mute_user(...)` 和 `TalkRoom.mute_user(...)` 用的预设禁言时长（`S60` / `M5` / `H1` / `D1` / `D3` / `D7`，对应 60 秒、5 分钟、1 小时、1 / 3 / 7 天）。 |
+| `VoiceMuteInterval` | `Moderation.mute_mic(...)` 和 `TalkRoom.mute_mic(...)` 用的预设禁麦时长（同上 `S60` / `M5` / `H1` / `D1` / `D3` / `D7`）。  |
+| `TalkRoomMicMode` | 语音厅的上麦模式，抢麦 `SNATCH`、排麦 `QUEUE`。 |
 
 ## 模型使用建议
 

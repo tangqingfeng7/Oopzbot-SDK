@@ -34,7 +34,7 @@ bot.talk_rooms
 | `moderation` | `Moderation` | 禁言、解禁、禁麦、踢人、拉黑、黑名单。 |
 | `general` | `General` | 获取每日一言等通用平台信息。 |
 | `voice` | `Voice` | 进入语音频道、推流播放、暂停、恢复、音量、播放结束通知、退出。仅 `OopzBot` 默认挂载。 |
-| `talk_rooms` | `TalkRoom` | 进入语音厅、订阅事件、收发公屏消息、退出。仅 `OopzBot` 默认挂载。 |
+| `talk_rooms` | `TalkRoom` | 进退语音厅、订阅事件、收发公屏消息，查询和管理厅内成员、麦位。仅 `OopzBot` 默认挂载。 |
 
 ## 调用约定
 
