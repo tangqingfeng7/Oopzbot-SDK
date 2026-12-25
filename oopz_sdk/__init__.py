@@ -55,6 +55,7 @@ from .models import (
     SubscribedTalkRoom,
     Subscriptions,
     TalkRoomMessageEvent,
+    TalkRoomMicEvent,
     TalkRoomPresenceEvent,
     VoiceChannelMembersResult,
 )
@@ -124,6 +125,7 @@ __all__ = [
     "Subscriptions",
     "TalkRoom",
     "TalkRoomMessageEvent",
+    "TalkRoomMicEvent",
     "TalkRoomPresenceEvent",
     "Voice",
     "VoiceChannelMembersResult",

@@ -93,7 +93,7 @@ async def on_role_change(ctx, event):
 | `9`             | `message`              | `MessageEvent`              | 频道消息        |
 | `11`            | `moderation.voice_ban` | `AreaDisableEvent`          | 频道禁麦/语音限制事件 |
 | `12`            | `moderation.text_ban`  | `AreaDisableEvent`          | 频道禁言/文字限制事件 |
-| `13`            | `channel.delete`       | `ChannelDeleteEvent`        | 删除频道（旧版事件） |
+| `13`            | `voice.move`           | `VoiceChannelMoveEvent`     | 本账号被移到其他语音频道 |
 | `15`            | `channel.delete`       | `ChannelDeleteEvent`        | 删除频道        |
 | `18`            | `channel.update`       | `ChannelUpdateEvent`        | 频道设置变化      |
 | `19`            | `voice.leave`          | `VoiceChannelPresenceEvent` | 用户离开语音频道    |
@@ -109,6 +109,8 @@ async def on_role_change(ctx, event):
 | `56`            | `message.private.edit` | `MessageEvent`              | 私信消息编辑      |
 | `57`            | `message.edit`         | `MessageEvent`              | 频道消息编辑      |
 | `64`            | `channel.create`       | `ChannelCreateEvent`        | 创建频道        |
+| `67`            | `talk_room.mic_operate` | `TalkRoomMicEvent`         | Bot 被邀请上麦或被抱下麦 |
+| `70`            | `talk_room.mic_approve` | `TalkRoomMicEvent`         | Bot 的排麦申请获得同意 |
 | `83`            | `talk_room.enter`      | `TalkRoomPresenceEvent`     | 进入语音厅或重连 |
 | `84`            | `talk_room.leave`      | `TalkRoomPresenceEvent`     | 退出语音厅 |
 | `86`            | `talk_room.message`    | `TalkRoomMessageEvent`      | 语音厅公屏消息 |
@@ -121,7 +123,7 @@ async def on_role_change(ctx, event):
 
 ## 未知事件
 
-未知事件不会直接丢弃，而是转换为 `UnknownEvent`：
+未知事件不会直接丢弃，而是转换为 `UnknownEvent`。各编号的含义见 `oopz_sdk/config/constants.py` 中的 `EVENT_*` 常量。
 
 ```python
 from oopz_sdk.models.event import UnknownEvent

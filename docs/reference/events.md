@@ -161,13 +161,12 @@ async def on_reaction(ctx, event):
 
 ## `ChannelDeleteEvent`
 
-用于：`channel.delete`（15；旧版事件为 13）。
+用于：`channel.delete`（15）。
 
 | 字段        | 类型    | 说明           |
 |-----------|-------|--------------|
 | `area`    | `str` | 域 ID。        |
 | `channel` | `str` | 被删除频道 ID。    |
-| `ack_id`  | `str` | ACK ID，仅旧版事件 13 下发。 |
 | `type`    | `str` | 服务端下发的类型，目前观察到的是空字符串。 |
 | `is_no_people` | `bool` | 对应 `isNoPeople`，含义尚未确认。 |
 
@@ -246,6 +245,16 @@ async def on_interaction(ctx, event):
 
 `talk_room.message`（86）的回调签名是 `handler(ctx, event)`。用 `event.room_id` 和 `event.sender` 读取语音厅和发送人 ID。`event.msg_type` 为 `CHAT` 时，`event.content` 是公屏文字。其余字段有 `timestamp`、`role_id`、`wealth_level`。默认忽略本人发送的公屏消息，可用 `config.ignore_self_messages` 调整。
 
+## `TalkRoomMicEvent`
+
+Bot 被邀请上麦或被抱下麦时触发 `talk_room.mic_operate`（67），排麦获得同意时触发 `talk_room.mic_approve`（70），使用 `handler(ctx, event)` 回调。示例见[让 Bot 上麦](talk-room-service.md#让-bot-上麦)。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `room_id` / `seat_no` | `str` / `int` | 语音厅 ID 和麦位号。 |
+| `token` | `str` | 上麦凭证，传给 `apply_mic()`。 |
+| `operate_type` / `operate_uid` | `str` | 操作类型和操作人 ID，仅 `talk_room.mic_operate` 有值。`UP` 为邀请上麦，`DOWN` 为抱下麦。 |
+
 ## `VoiceChannelPresenceEvent`
 
 用于：`voice.enter`（20，进入语音频道）、`voice.leave`（19，离开语音频道）。
@@ -270,6 +279,16 @@ async def on_interaction(ctx, event):
       "body": "{\"area\":\"01KP...\",\"channel\":\"01KP...\",\"persons\":[\"2ce1...\"],\"sound\":\"\",\"fromChannel\":\"\",\"fromArea\":\"\",\"activeNum\":1,\"sort\":99999}"
     }
     ```
+
+## `VoiceChannelMoveEvent`
+
+本账号被移到同一个域的其他语音频道时触发 `voice.move`（13）。SDK 不会自动进入新频道，需要跟过去时调用 `await bot.voice.join(area=event.area, channel=event.to_channel)`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `area` | `str` | 域 ID。 |
+| `from_channel` / `to_channel` | `str` | 原频道和目标频道 ID。 |
+| `type` | `str` | `MOVE_USER` 为只移动本账号，`MOVE_ALL_USERS` 为移动频道内的所有人。 |
 
 ## `ScreenShareEvent`
 

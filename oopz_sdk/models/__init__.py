@@ -30,7 +30,7 @@ from .channel import (ChannelSetting, ChannelType,
                       VoiceChannelMemberInfo)
 from .general import DailySpeech
 from .event import (
-    Event, MessageEvent, TalkRoomMessageEvent, TalkRoomPresenceEvent,
+    Event, MessageEvent, TalkRoomMessageEvent, TalkRoomMicEvent, TalkRoomPresenceEvent,
     VoiceDisconnectedEvent, VoicePlayEndEvent,
 )
 from .person import (
@@ -47,6 +47,19 @@ from .person import (
 from .message import ChannelUnread, Message, MessageSendResult, PrivateSession, MessageEmojiItem, VoiceInteractionSticker
 from .moderation import TextMuteInterval, VoiceMuteInterval
 from .segment import build_segments, normalize_message_parts
+from .talk_room import (
+    TalkRoomHourlyRank,
+    TalkRoomInfo,
+    TalkRoomMember,
+    TalkRoomMembersPage,
+    TalkRoomMicApplyResult,
+    TalkRoomMicMode,
+    TalkRoomMicSeat,
+    TalkRoomRankItem,
+    TalkRoomRole,
+    TalkRoomSummary,
+    TalkRoomUserState,
+)
 
 JsonObject = dict[str, object]
 JsonList = list[object]
@@ -77,7 +90,19 @@ __all__ = [
     "MessageEvent",
     "SubscribedTalkRoom",
     "Subscriptions",
+    "TalkRoomHourlyRank",
+    "TalkRoomInfo",
+    "TalkRoomMember",
+    "TalkRoomMembersPage",
+    "TalkRoomMicApplyResult",
+    "TalkRoomMicMode",
+    "TalkRoomMicSeat",
+    "TalkRoomRankItem",
+    "TalkRoomRole",
+    "TalkRoomSummary",
+    "TalkRoomUserState",
     "TalkRoomMessageEvent",
+    "TalkRoomMicEvent",
     "TalkRoomPresenceEvent",
     "VoiceDisconnectedEvent",
     "VoicePlayEndEvent",
