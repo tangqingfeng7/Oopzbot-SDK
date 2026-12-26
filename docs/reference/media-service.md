@@ -1,6 +1,21 @@
 # Media Service
 
-`Media Service` 用于上传图片数据，并生成可用于消息附件或 Segment 消息的上传结果。
+`client.media` 和 `bot.media` 可以上传图片，返回 `UploadedFileResult`。
+
+## 复用图片
+
+同一客户端可以用 `file_key` 复用最近上传、收到或查询过的图片，包括历史消息、引用原文和私信预览中的图片。
+
+```python
+from oopz_sdk.models.segment import Image
+
+uploaded = await client.media.upload_file("cover.png", file_type="IMAGE", ext="png")
+await client.messages.send_message(Image(file_key=uploaded.file_key), area=area, channel=channel)
+```
+
+图片信息最多缓存 1000 条，有效期 5 分钟。只用 `file_key` 重发不会延长有效期。跨进程或缓存失效后，使用 `Image(file_key=key, url=signed_url)` 提供有效的签名地址。缺少宽高时，SDK 会下载图片读取尺寸。
+
+外部图片用 `Image(url="https://example.com/cover.png")`，发送时自动下载并上传。需要提前准备图片时，`await client.media.prepare_image(image)` 返回带 `file_key`、签名地址和尺寸的 `Image`。
 
 ---
 
@@ -28,7 +43,7 @@ print(uploaded.url)
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
     | `file` | `ImageInput` | 是 | - | 图片输入。支持本地路径、`os.PathLike`、图片 bytes / `bytearray` / `memoryview`、base64 字符串、`data:image/...;base64,...` 和 file-like 对象。 |
-    | `file_type` | `str` | 是 | - | 文件类型，例如 `IMAGE`、`FILE`、`AUDIO`。当前图片消息主要使用 `IMAGE`。 |
+    | `file_type` | `str` | 是 | - | 图片传 `IMAGE`。 |
     | `ext` | `str` | 是 | - | 文件扩展名，例如 `png`、`jpg`、`.png`。该值会原样传给上传 ticket 接口。 |
     | `animated` | `bool` | 否 | `False` | 是否为动画图片或动态资源。 |
     | `display_name` | `str` | 否 | `""` | 展示文件名。不传时会使用输入中的文件名提示；纯 bytes / base64 默认使用 `image`。 |
@@ -50,62 +65,6 @@ print(uploaded.url)
     | `file_size` | `int` | `0` | 文件大小，单位为 bytes。 |
     | `animated` | `bool` | `False` | 是否为动画图片或动态资源。 |
 
-[//]: # (=== "内部流程")
-
-[//]: # ()
-[//]: # (    `upload_file&#40;&#41;` 内部流程如下：)
-
-[//]: # ()
-[//]: # (    1. 请求上传 ticket：)
-
-[//]: # ()
-[//]: # (        ```python)
-
-[//]: # (        await self._request_data&#40;)
-
-[//]: # (            "PUT",)
-
-[//]: # (            "/rtc/v1/cos/v1/signedUploadUrl",)
-
-[//]: # (            body={"type": file_type, "ext": ext},)
-
-[//]: # (        &#41;)
-
-[//]: # (        ```)
-
-[//]: # ()
-[//]: # (    2. 将接口返回解析为 `UploadTicket`。)
-
-[//]: # ()
-[//]: # (    3. 读取本地文件 bytes。)
-
-[//]: # ()
-[//]: # (    4. 使用 `PUT` 请求把文件 bytes 上传到 `ticket.signed_url`。)
-
-[//]: # ()
-[//]: # (    5. 如果上传响应状态码不是 `200` 或 `201`，抛出 `OopzApiError`。)
-
-[//]: # ()
-[//]: # (    6. 使用上传 ticket 和本地文件信息构造 `UploadedFileResult`。)
-
-[//]: # ()
-[//]: # (    上传 ticket 对应模型：`oopz_sdk.models.UploadTicket`)
-
-[//]: # ()
-[//]: # (    | 字段 | 类型 | 默认值 | 说明 |)
-
-[//]: # (    | --- | --- | --- | --- |)
-
-[//]: # (    | `auth` | `str` | `""` | 上传认证信息。 |)
-
-[//]: # (    | `expire_in_second` | `int` | `0` | 上传 ticket 过期时间，单位为秒。 |)
-
-[//]: # (    | `file_key` | `str` | `""` | 上传后得到的文件 key。 |)
-
-[//]: # (    | `signed_url` | `str` | `""` | 用于 PUT 上传文件的签名 URL。 |)
-
-[//]: # (    | `url` | `str` | `""` | 上传后文件的访问 URL。 |)
-
 === "异常"
 
     可能抛出的异常：
@@ -121,7 +80,7 @@ print(uploaded.url)
 
 ---
 
-## `upload_bytes(payload, file_type, ext, animated=False, display_name="")`
+## `upload_bytes(payload, file_type, ext, animated=False, display_name="", *, image_size=None)`
 
 上传已经读入内存的 bytes，并返回 `UploadedFileResult`。
 
@@ -147,12 +106,13 @@ uploaded = await client.media.upload_bytes(
     | `ext` | `str` | 是 | - | 文件扩展名，例如 `png`、`jpg`、`.png`。 |
     | `animated` | `bool` | 否 | `False` | 是否为动画图片或动态资源。 |
     | `display_name` | `str` | 否 | `""` | 展示文件名。不传时默认使用 `image`。 |
+    | `image_size` | `tuple[int, int]` | 否 | `None` | 宽度和高度（像素），均为正整数。省略时从图片读取。 |
 
 === "异常"
 
     | 场景 | 异常 |
     | --- | --- |
-    | `payload` 为空 | `ValueError` |
+    | `payload` 为空或图片宽高小于等于零 | `ValueError` |
     | 上传 ticket 响应格式不符合预期 | `OopzApiError` |
     | 文件 PUT 上传失败 | `OopzApiError` |
 
@@ -176,7 +136,7 @@ await bot.messages.send_message(
 
 === "自动上传流程"
 
-    当 `send_message()` 接收到带有 `file` 的图片 Segment 时，SDK 会自动：
+    发送尚未上传的本地图片时，`send_message()` 会自动上传图片并组装消息。
 
     1. 读取图片内容、宽高和文件大小。
     2. 调用 `bot.media.upload_bytes(...)` 上传图片。
@@ -208,7 +168,7 @@ await bot.messages.send_message(
     | `preview_file_key` | `str` | `""` | 预览文件 key。 |
     | `is_uploaded` | `bool` | - | 是否已经有 `file_key` 和 `url`。 |
     | `has_file` | `bool` | - | 是否带有待上传图片输入。 |
-    | `can_send` | `bool` | - | 是否可以发送；已上传或有 `file` 时为 `True`。 |
+    | `can_send` | `bool` | - | 有本地文件或同时有 `file_key` 和 `url` 时为 `True`。此属性不查缓存。 |
 
     `Image(file_path=...)` 仍可作为旧参数兼容写法使用，但实例属性统一是 `file`，不再提供 `file_path`、`local_path`、`source_path` 或 `has_local_file`。
 

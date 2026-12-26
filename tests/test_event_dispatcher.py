@@ -24,7 +24,7 @@ def _run(coro):
 def _make_dispatcher() -> tuple[EventDispatcher, EventRegistry, EventContext]:
     registry = EventRegistry()
     dispatcher = EventDispatcher(registry)
-    bot = SimpleNamespace(cache=None)
+    bot = SimpleNamespace(cache=None, is_stopping=lambda: False)
     ctx = EventContext(bot=bot, config=None, event=None)
     return dispatcher, registry, ctx
 

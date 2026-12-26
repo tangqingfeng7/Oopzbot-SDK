@@ -85,8 +85,8 @@ class OfficialRouteConfigTest(unittest.TestCase):
                 "OOPZ_LOGIN_PHONE": "test-phone", "OOPZ_LOGIN_PASSWORD": "test-password",
                 "OOPZ_BASE_URL": "https://gateway1.oopz.cn",
             }, clear=True),
-            patch.object(OopzConfig, "_resolve_login_credentials",
-                         AsyncMock(return_value=credentials)),
+            patch("oopz_sdk.auth.password_login.login_with_password",
+                  AsyncMock(return_value=credentials)),
         ):
             config = asyncio.run(OopzConfig.from_env_async())
         self.assertEqual(config.ws_url, "wss://ws1.oopz.cn")

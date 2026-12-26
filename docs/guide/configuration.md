@@ -31,9 +31,9 @@ config = OopzConfig.from_env()
 
 在异步函数中使用 `await config.login_async(...)` 或 `await OopzConfig.from_env_async()`。
 
-需要用命令行提取凭据，或遇到验证码需要浏览器登录时，见 [账号密码登录提取凭据](../recipes/password-login.md)。
+需要用命令行提取凭据，或账号密码登录失效时，见 [账号密码登录提取凭据](../recipes/password-login.md)。
 
-完整的登录方式见[认证与凭据](../reference/auth.md)。
+登录流程图和全部登录方式见[认证与凭据](../reference/auth.md#登录流程)。
 
 ## 接受来自域的事件推送
 
@@ -71,6 +71,23 @@ async def ready(ctx):
 
 这个功能会在机器人启动后自动查询已加入的域，并订阅这些域的事件推送。这样当有用户进入退出房间、域设置更改等事件时，机器人就能及时收到通知。
 
+## 接收来自语音厅的事件推送
+
+用 `bot.talk_rooms.join(room_id)` 进厅时会自动订阅该厅的事件，不需要额外设置。
+
+想接收账号订阅的所有语音厅的事件，打开 `auto_subscribe_talk_rooms`，默认关闭：
+
+```python
+config = OopzConfig(
+    auto_subscribe_talk_rooms=True,
+)
+```
+
+打开后，Bot 每次连接网关都会查询账号订阅的语音厅，并订阅这些厅的事件，不会自动进厅。运行期间在 Oopz 客户端新订阅的厅，下次重连后才生效。
+
+!!! warning "注意"
+    Oopz 网页端只订阅当前所在厅的事件。不进厅时平台是否推送事件、同时订阅多个厅是否有风险，目前还没有用真实账号验证。
+
 
 以下设置一般不需要修改，除非你有特殊需求，例如使用代理或调整重试策略。
 
@@ -81,7 +98,7 @@ async def ready(ctx):
 |---------------|---------------------------|----------------------|
 | `base_url`    | `https://gateway.oopz.cn` | Oopz的HTTP API 地址。    |
 | `ws_url`      | 空，构造时自动配对             | 按 `base_url` 选择官方 WebSocket 网关；显式地址优先。 |
-| `app_version` | `91628`                   | 客户端版本标识。             |
+| `app_version` | `91628`                   | 客户端版本，登录、接口和网关共用，登录后不会被改写。 |
 | `channel`     | `Web`                     | 客户端渠道。               |
 | `platform`    | `windows`                 | 平台标识。                |
 | `web`         | `True`                    | 是否按 Web 客户端行为发送。     |
@@ -148,6 +165,18 @@ SDK 不会在请求失败时自动探测或轮换备用网关。`base_url` 会�
 
 ## 请求配置 `RequestConfig`
 
+用 `request_config` 设置请求超时，用 `rate_limit` 设置请求间隔。单位均为秒。
+
+```python
+from oopz_sdk import OopzConfig
+from oopz_sdk.config.settings import RateLimitConfig, RequestConfig
+
+config = OopzConfig.from_env(
+    request_config=RequestConfig(timeout=(10, 30)),
+    rate_limit=RateLimitConfig(interval=0.2),
+)
+```
+
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
 | `timeout`      | `(10, 30)` | 连接超时和读取超时。                                  |
@@ -174,7 +203,7 @@ SDK 不会在请求失败时自动探测或轮换备用网关。`base_url` 会�
 |-------------|---------------|
 | `http`      | HTTP 请求代理。    |
 | `https`     | HTTPS 请求代理。   |
-| `websocket` | WebSocket 代理。 |
+| `websocket` | WebSocket 代理，用于网关和原生语音信令。留空时依次使用 `https`、`http`。 |
 
 示例：
 
@@ -204,7 +233,7 @@ config = OopzConfig(
 | `userinfo_cache_max_entries` | `5000` | 用户基本信息缓存最大条目数。 |
 | `userinfo_cache_ttl` | `1800.0` | 用户基本信息缓存有效期（秒）。 |
 | `area_channels_cache_max_entries` | `1000` | 域频道缓存最大条目数。 |
-| `area_channels_cache_ttl` | `1800.0` | 域频道缓存有效期（秒）。 |
+| `area_channels_cache_ttl` | `300.0` | 域频道缓存有效期（秒），用于查找语音频道。 |
 | `person_profiles_cache_max_entries` | `3000` | 用户详细资料缓存最大条目数。 |
 | `person_profile_cache_ttl` | `1800.0` | 用户详细资料缓存有效期（秒）。 |
 | `area_user_nickname_cache_max_entries` | `20000` | 域内昵称缓存最大条目数。 |
@@ -225,4 +254,16 @@ config = OopzConfig(
 
 ## OneBot 配置
 
-详见 [OneBot 适配](../adapters/index.md)。
+创建 Bot 前，传入 `onebot_v11` 或 `onebot_v12`。两个版本默认都关闭，也可以同时启用。
+
+```python
+from oopz_sdk import OneBotV11Config, OneBotV12Config, OopzBot, OopzConfig
+
+config = OopzConfig.from_env(
+    onebot_v11=OneBotV11Config(enabled=True, port=6700),
+    onebot_v12=OneBotV12Config(enabled=True, port=6727),
+)
+bot = OopzBot(config)
+```
+
+服务随 Bot 启停。只在进程内调用适配器时，设置对应版本的 `auto_start_server=False`。连接地址和示例见 [OneBot 适配](../adapters/onebot/index.md)。

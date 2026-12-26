@@ -111,15 +111,7 @@ class AreaService(BaseService):
         self
     ) -> list[models.JoinedAreaInfo]:
         """获取当前用户已加入（订阅）的域列表。"""
-        url_path = "/trs/subscribe/v1/list"
-        data = await self._request_data("GET", url_path)
-        result: list[models.JoinedAreaInfo] = []
-        for i, item in enumerate(data):
-            # 该列表按 itemType 区分条目类型，这里只要域
-            if isinstance(item, dict) and item.get("itemType", "AREA") != "AREA":
-                continue
-            result.append(models.JoinedAreaInfo.from_api(item))
-        return result
+        return (await self._bot.person.get_subscriptions()).areas
 
     async def get_area_operate_logs(
             self,
@@ -190,7 +182,9 @@ class AreaService(BaseService):
         url_path = "/client/v1/area/v1/detail/v1/channels"
         params = {"area": area}
         data = await self._request_data("GET", url_path, params=params)
-        return [models.ChannelGroupInfo.from_api(item) for item in data]
+        groups = [models.ChannelGroupInfo.from_api(item) for item in data]
+        self.cache.set_area_channels(area, groups)
+        return groups
 
     async def get_area_user_detail(self, area: str, target: str) -> models.AreaUserDetail:
         """获取指定用户在域内的角色列表和禁言/禁麦状态。"""

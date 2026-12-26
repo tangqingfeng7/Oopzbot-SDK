@@ -11,6 +11,48 @@ Oopz SDK 当前支持两类认证方式：
 
 ---
 
+## 登录流程
+
+### 选择凭据
+
+`login()`、`from_env()` 及其异步版本使用同一套流程。下图是默认的 `method="auto"`，其他取值见[登录方式](#登录方式-method)。
+
+```mermaid
+flowchart TD
+    A["login() / from_env()"] --> B{"传了手机号和密码？"}
+    B -- 是 --> C["请求登录接口，临时错误最多尝试 5 次"]
+    B -- 否 --> D{"凭据齐全？"}
+    C -- 成功 --> E["写入 OopzConfig，能自动续期"]
+    C -- 失败 --> F["报错，不改动 OopzConfig"]
+    D -- 是 --> G["写入 OopzConfig，不能自动续期"]
+    D -- 否 --> H["报错，写明缺少什么"]
+```
+
+凭据指 `device_id`、`person_uid` 和 `jwt_token`。`private_key` 可选，留空时使用内置私钥。临时错误指网络错误、超时、HTTP 429 和 5xx。
+
+### 启动和续期
+
+```mermaid
+flowchart TD
+    A["创建 OopzBot"] -- "token 已过期，且不能续期" --> X["报错"]
+    A -- 其他情况 --> C["启动，能续期且快到期时先续期"]
+    C --> D["连接网关并运行"]
+    D -- "能续期，且 token 快到期或被拒绝" --> R["沿用设备 ID 重新登录，临时错误最多尝试 5 次"]
+    D -- "不能续期，且 token 被拒绝" --> S["停机"]
+    R -- "成功后重连" --> D
+    R -- "临时错误，但 token 还没被拒绝，稍后再试" --> D
+    R -- 其他失败 --> S
+```
+
+- 快到期指 token 剩余不到 5 分钟，运行时由后台任务定时检查。被拒绝指网关不接受当前 token。续期成功后用新 token 重连。
+- 接口返回 `401`/`428` 时也会续期，成功后重试一次请求，失败则抛出 `OopzAuthError`。
+- 启动时 token 已过期又没能续期，会直接报错，不会连接网关。
+- 新 token 仍被网关拒绝时会停机。
+
+续期的配置方法见[无人值守续期](#无人值守续期authmanager)。账号密码登录失效时，见[用浏览器兜底](../recipes/password-login.md#登录接口失效时用浏览器兜底)。
+
+---
+
 ## `config.login(...)`
 
 使用手机和密码登录，并把登录结果写入当前 `OopzConfig` 实例。
@@ -85,11 +127,20 @@ if __name__ == "__main__":
 
 | method             | 说明                              |
 |--------------------|---------------------------------|
-| `auto`             | 默认值。优先使用完整凭据；如果提供了账号密码，则执行密码登录。 |
-| `password`         | 使用纯 API 账号密码登录，与 `password_api` 相同，不自动回退浏览器。 |
-| `password_api`     | 使用账号密码接口登录。                     |
-| `credentials`      | 只使用已有底层凭据，不进行账号密码登录。            |
-| `password_browser` | 使用浏览器登录，需要[额外安装 Playwright](../guide/installation.md#可选浏览器功能)。 |
+| `auto`             | 默认值，传了手机号和密码就用它们登录，没传才使用凭据。 |
+| `password`         | 只用手机号和密码登录，没传就报错。 |
+| `password_api`     | 与 `password` 相同。 |
+| `credentials`      | 只使用已有底层凭据，忽略手机号和密码，不能自动续期。 |
+
+使用 `auto` 时：
+
+- 手机号密码和凭据都传了时，只用手机号密码登录，凭据里只有 `device_id` 会沿用。
+- 使用凭据时，缺少的字段从配置里补齐。
+- 只传了手机号或密码其中一个，又没有传 `jwt_token` 时会报错。
+
+`from_env()` 对环境变量使用同样的规则，缺少变量时会在报错里写出变量名。
+
+密码登录和续期使用 `config.proxy`，优先取 `https`，留空时取 `http`。也可以用 `login(proxy="http://127.0.0.1:7890")` 单独指定。两处都没有配置时，使用系统代理环境变量。
 
 示例：
 
@@ -130,18 +181,18 @@ config.login(
 | `OOPZ_DEVICE_ID`   | 当前登录设备 ID。  |
 | `OOPZ_PERSON_UID`  | 当前登录账号 UID。 |
 | `OOPZ_JWT_TOKEN`   | 登录态 JWT。    |
-| `OOPZ_PRIVATE_KEY` | RSA 私钥 PEM。 |
-| `OOPZ_APP_VERSION` | 可选，客户端版本。   |
+| `OOPZ_PRIVATE_KEY` | 可选，RSA 私钥 PEM。可以是多行，也可以写成一行并用 `\n` 表示换行。留空时使用内置私钥。 |
+| `OOPZ_LOGIN_METHOD` | 可选，[登录方式](#登录方式-method)，默认 `auto`。 |
+| `OOPZ_APP_VERSION` | 可选，客户端版本，登录、接口和网关共用，默认 `91628`。 |
 | `OOPZ_BASE_URL` | 可选，登录后的 HTTP API 网关，默认 `https://gateway.oopz.cn`。 |
 | `OOPZ_WS_URL` | 可选，WebSocket 网关；未设置时按 HTTP 网关自动配对。 |
 
 `from_env()` 和 `from_env_async()` 读取进程环境，不会自动加载 `.env` 或 `test.env` 文件。
 `OOPZ_PRIVATE_KEY_FILE` 是仓库 smoke 脚本使用的变量，不是这两个入口的配置字段；
 应用需要自行读取 PEM 文件并通过 `private_key=` 传入，或设置 `OOPZ_PRIVATE_KEY`。
-私钥中的换行及密码的首尾空白会保留。
+密码的首尾空白会保留。
 
-`prefix="CUSTOM_"` 可改变上述变量的前缀；登录方式开关 `OOPZ_LOGIN_METHOD`
-和浏览器窗口开关 `OOPZ_LOGIN_HEADFUL` 仍使用固定名称。
+`prefix="CUSTOM_"` 会改变上述所有变量的前缀，包括 `LOGIN_METHOD`。
 
 `from_env`同样可以指定登录方式：
 
@@ -156,7 +207,6 @@ auto
 password
 password_api
 credentials
-password_browser
 ```
 
 
@@ -243,7 +293,8 @@ if __name__ == "__main__":
 
 - 提供续期凭据后即可无人值守运行：token 临期会自动续期并用新 token 重连；REST 命中 `401`/`428` 会先尝试续期并对该请求重试一次。
 - 未提供续期凭据（仅静态 `jwt_token`）时维持原行为：鉴权失效即上报停机，**不会**用失效 token 无限重连。
-- 续期沿用现有 `device_id` 保持身份稳定，走 API 登录（非浏览器），不需要验证码交互。
+- 续期沿用现有 `device_id` 保持身份稳定。
+- 有续期能力时，可以用已过期的 token 创建 Bot，启动时会先续期。续期失败则报错，不会继续连接。
 
 ### 启用方式
 
@@ -257,7 +308,7 @@ await config.login_async(phone="...", password="...")
 bot = OopzBot(config)
 ```
 
-直接使用静态 JWT 登录不会自动获得续期能力；这类场景可以通过 `auth_relogin` 提供外部凭据更新函数。
+只使用静态 JWT 登录不会获得续期能力。需要续期时改用手机号密码登录，或通过 `auth_relogin` 提供外部凭据更新函数。
 
 也可以传入自定义续期回调 `auth_relogin`（一个返回 `OopzLoginCredentials` 的 async 函数），适合自带登录流程或凭据来源的场景：
 
@@ -270,7 +321,22 @@ async def relogin():
 bot = OopzBot(config, auth_relogin=relogin)
 ```
 
+### 单独使用 `OopzRESTClient`
+
+密码登录得到的配置同样适用于 `OopzRESTClient`。请求返回 `401`/`428` 时，客户端会重新登录并重试一次，并发请求只会重登一次。它没有后台任务，不会在 token 临期时提前续期。
+
+使用自定义续期回调时，传入 `AuthManager`：
+
+```python
+from oopz_sdk import AuthManager, OopzRESTClient
+
+async with OopzRESTClient(config, auth_manager=AuthManager(config, relogin=relogin)) as client:
+    ...
+```
+
 ### 构造参数
+
+以下是 `OopzBot` 的参数。
 
 | 参数                               | 类型                | 默认值   | 说明                                                         |
 |----------------------------------|-------------------|-------|------------------------------------------------------------|
@@ -279,13 +345,14 @@ bot = OopzBot(config, auth_relogin=relogin)
 
 ### 高级用法
 
-续期请求遇到网络错误、超时、HTTP 429 或 5xx 时，按 `OopzConnectionError`
-进行有限次退避重试。429 响应的 `Retry-After` 支持秒数形式，等待时间取它与递增退避的较大值；
-缺失或非法时沿用原有退避。重试耗尽后本次续期失败，不把该瞬时错误升级成永久凭据错误。
-账号密码被拒绝等 `OopzAuthError` 则不走这类重试。
+通过 `login()`、`from_env()` 登录和自动续期时，遇到网络错误、超时、HTTP 429 或 5xx 会自动重试，最多尝试 5 次，间隔逐次增加。例如登录接口的 CDN 会偶发 `522`，表示它暂时连不上源站，通常重试即可。
 
-直接调用登录函数或首次执行 `from_env()` / `from_env_async()` 时，登录异常会交给调用方处理；
-上述自动退避属于 `AuthManager` 的重登流程。选择备用 API 网关不会改变密码登录或续期所用的登录接口。
+- 429 响应带 `Retry-After` 秒数时，至少等待这么久。首次登录要求等待超过 60 秒时不再等待，直接抛出 `OopzConnectionError`。
+- 账号密码被拒绝时不重试，直接抛出 `OopzPasswordLoginError`。
+- 续期失败时，后续抛出的 `OopzAuthError` 会写明原因，也可以从 `bot.auth.last_error` 读取。
+- 直接调用 `login_with_password()` 等登录函数时不会重试，异常交给调用方处理。
+
+选择备用 API 网关不会改变密码登录或续期所用的登录接口。
 
 如果需要在自定义客户端里复用，可直接从顶层导入：
 
@@ -309,7 +376,7 @@ from oopz_sdk import AuthManager
 
 返回值是 `OopzLoginCredentials`，而不是 `OopzConfig`。
 
-> 说明：早期版本会在 API 登录失败时自动回退到浏览器（Playwright）登录。由于浏览器路径会触发验证码/风控等人工交互、不适合无人值守，现已改为**纯 API 登录**。失败会按真实原因抛出：账号/密码错误或风控拒绝抛 `OopzPasswordLoginError`，网络/超时/5xx 等瞬时问题抛 `OopzConnectionError`。确需浏览器登录时请显式使用下面的 [`login_with_playwright_password`](#login_with_playwright_passwordphone-password-)，或 `login(method="password_browser")`。
+账号密码错误或风控拒绝抛 `OopzPasswordLoginError`，网络错误、超时、限流和 5xx 抛 `OopzConnectionError`。接口失效或需要人工验证时，见[登录接口失效时用浏览器兜底](../recipes/password-login.md#登录接口失效时用浏览器兜底)。
 
 ```python
 import getpass
@@ -336,6 +403,8 @@ print(credentials.masked())
 | `password`  | `str`   | -    | OOPZ 登录密码。建议交互输入，不要写入代码。                             |
 | `device_id` | `str \| None` | `None` | 复用已有设备 ID 以保持身份稳定；不传则自动生成。                  |
 | `timeout`   | `float` | `20` | 等待登录接口响应的秒数。                                        |
+| `proxy`     | `ProxyConfig \| str \| None` | `None` | 登录使用的代理。不传则使用系统代理环境变量。 |
+| `app_version` | `str` | `91628` | 登录使用的客户端版本。 |
 
 ---
 
@@ -359,41 +428,6 @@ print(credentials.masked())
 
 ---
 
-## `login_with_playwright_password(phone, password, ...)`
-
-**显式**的浏览器（Playwright）账号密码登录函数，仅在确需浏览器交互（例如处理验证码/风控）时使用。返回值同样是 `OopzLoginCredentials`。
-
-使用前需要安装可选依赖：
-
-```bash
-pip install "oopz-sdk[browser]"
-python -m playwright install chromium
-```
-
-```python
-from oopz_sdk import login_with_playwright_password
-
-credentials = await login_with_playwright_password(
-    phone,
-    password,
-    headless=False,  # 需要人工处理验证码时显示窗口
-)
-```
-
-常用参数：
-
-| 参数                         | 类型                                   | 默认值    | 说明                                |
-|----------------------------|--------------------------------------|--------|-----------------------------------|
-| `phone`                    | `str`                                | -      | OOPZ 登录账号或手机号。                    |
-| `password`                 | `str`                                | -      | OOPZ 登录密码。建议交互输入，不要写入代码。          |
-| `timeout`                  | `float`                              | `90`   | 等待登录响应的秒数。                        |
-| `headless`                 | `bool`                               | `True` | 是否无头运行浏览器。遇到验证码或风控验证时可设为 `False`。 |
-| `browser_data_dir`         | `str \| Path \| None`                | `None` | 自定义浏览器 profile 目录。默认使用临时目录。       |
-| `chromium_executable_path` | `str \| Path \| None`                | `None` | 自定义 Chromium/Chrome 可执行文件路径。      |
-| `proxy`                    | `ProxyConfig \| dict \| str \| None` | `None` | 登录浏览器使用的代理。                       |
-
----
-
 ## `OopzLoginCredentials`
 
 
@@ -403,7 +437,7 @@ credentials = await login_with_playwright_password(
 | `person_uid`         | `str`         | 当前登录账号 UID。             |
 | `jwt_token`          | `str`         | 登录态 JWT。                |
 | `private_key_pem`    | `str`         | RSA 私钥 PEM。             |
-| `app_version`        | `str`         | 捕获到的 Web 客户端版本。         |
+| `app_version`        | `str`         | 登录时使用的客户端版本。            |
 | `expires_at`         | `str`         | JWT 过期时间，无法解析时为空。       |
 | `expires_in_seconds` | `int \| None` | JWT 剩余秒数，无法解析时为 `None`。 |
 
@@ -413,7 +447,6 @@ credentials = await login_with_playwright_password(
 |----------------------------|------------------|
 | `to_config(**overrides)`   | 转为 `OopzConfig`。 |
 | `to_env(prefix="OOPZ_")`   | 转为环境变量字典。        |
-| `from_env(prefix="OOPZ_")` | 从环境变量创建凭据对象。     |
 | `from_mapping(data)`       | 从字典创建凭据对象。       |
 | `masked()`                 | 返回脱敏摘要，适合日志展示。   |
 

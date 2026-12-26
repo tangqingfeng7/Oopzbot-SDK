@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oopz-sdk"
-version = "0.18.0"
+version = "0.19.0"
 description = "Oopz 平台 Python SDK，提供 HTTP API、文件上传与 WebSocket 事件能力。"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,7 +31,7 @@ dependencies = [
   "av>=14",
   "cryptography>=42,<48",
   "pillow>=10,<13",
-  "pydantic>=2,<3",
+  "pydantic>=2.4,<3",
   "requests>=2.28,<3",
 ]
 

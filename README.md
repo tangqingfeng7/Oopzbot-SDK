@@ -10,12 +10,10 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/oopz-sdk?logo=pypi&logoColor=white&label=PyPI&labelColor=3775A9&color=2D9CDB)](https://pypi.org/project/oopz-sdk/)
 [![Async](https://img.shields.io/badge/asyncio-ready-7B61FF.svg)](https://docs.python.org/3/library/asyncio.html)
 [![Typing](https://img.shields.io/badge/typing-pydantic%20v2-E92063.svg?logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
-[![OneBot](https://img.shields.io/badge/OneBot-v11-8A2BE2)](https://tangqingfeng7.github.io/Oopzbot-SDK/adapters/onebot/)
+[![OneBot](https://img.shields.io/badge/OneBot-v11%20%2F%20v12-8A2BE2)](https://tangqingfeng7.github.io/Oopzbot-SDK/adapters/onebot/)
 [![Docs](https://img.shields.io/badge/docs-online-2ea44f?logo=materialformkdocs&logoColor=white)](https://tangqingfeng7.github.io/Oopzbot-SDK/)
 
 **异步优先 · 事件驱动 · 类型友好 · 消息 / 媒体 / 语音**
-
-[//]: # (· OneBot v12 适配)
 
 [快速开始](https://tangqingfeng7.github.io/Oopzbot-SDK/guide/quickstart/) · [功能特性](#-功能特性) · [文档](https://tangqingfeng7.github.io/Oopzbot-SDK/) · [示例](https://tangqingfeng7.github.io/Oopzbot-SDK/recipes/) · [贡献](https://tangqingfeng7.github.io/Oopzbot-SDK/development/contributing/)
 
@@ -36,9 +34,10 @@
 - **异步优先**：基于 `asyncio`，适合长期运行的机器人和服务端应用。
 - **类型友好**：核心模型基于 Pydantic v2，便于补全、校验和测试。
 - **事件驱动**：支持消息、私信、撤回、编辑、频道变化、语音进出、身份组变化等事件。
-- **消息与媒体**：支持文本、图片、私信、引用回复、消息段解析和文件上传。
+- **消息与媒体**：支持富文本、图文混排、私信、引用回复、图片复用、历史翻页和未读统计。
+- **原生语音**：支持连续播放、暂停、跳转、自动重连和播放结束通知。
 - **Service 分层**：提供消息、媒体、域、频道、用户、管理、语音等能力入口。
-- **生态适配**：OneBot v11和v12 适配正在不断完善~
+- **生态适配**：支持 OneBot v11 和 v12，可通过 HTTP、正反向 WebSocket 和 Webhook 接入。
 
 ## 📦 安装
 
@@ -61,7 +60,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-账号密码登录和语音功能都随 SDK 一起安装，不需要浏览器，也不需要单独安装 ffmpeg。只有浏览器登录和浏览器语音后端需要[额外安装 Playwright](https://tangqingfeng7.github.io/Oopzbot-SDK/guide/installation/#可选浏览器功能)。
+账号密码登录和语音功能都随 SDK 一起安装，不需要浏览器，也不需要单独安装 ffmpeg。只有浏览器语音后端和兜底用的凭据提取脚本需要额外安装 [Playwright](https://tangqingfeng7.github.io/Oopzbot-SDK/guide/installation/#可选浏览器功能)。
 
 ## 🚀 快速开始
 
@@ -106,7 +105,7 @@ $env:OOPZ_LOGIN_PASSWORD = "你的 OOPZ 登录密码"
 python bot.py
 ```
 
-更多登录方法详见 [认证与凭据](https://tangqingfeng7.github.io/Oopzbot-SDK/reference/auth/)：
+更多登录方法见[认证与凭据](https://tangqingfeng7.github.io/Oopzbot-SDK/reference/auth/)。
 
 在机器人能收到的频道里发送：
 
@@ -120,11 +119,11 @@ ping
 pong
 ```
 
-更多用法请查看[文档](https://tangqingfeng7.github.io/Oopzbot-SDK/)。
+从源码安装后，在仓库根目录运行 `examples/message_queries.py`、`examples/voice_join_and_play.py`、`examples/onebot_send_image.py` 或 `examples/onebot_v12_recall.py`。运行参数见[示例总览](https://tangqingfeng7.github.io/Oopzbot-SDK/recipes/)。
 
 ## 许可
 
-`Oopzbot-SDK `采用 `MIT` 许可证进行开源
+Oopzbot SDK 采用 [MIT 许可证](https://github.com/tangqingfeng7/Oopzbot-SDK/blob/main/LICENSE)。
 
 ## 免责声明
 

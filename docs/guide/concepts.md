@@ -55,6 +55,8 @@ async with OopzRESTClient(config) as client:
     me = await client.person.get_person_info()
 ```
 
+用密码登录时，token 失效后客户端会自动重新登录，详见[无人值守续期](../reference/auth.md#单独使用-oopzrestclient)。
+
 如果你需要长期监听消息，应该使用 `OopzBot`，而不是只用 `OopzRESTClient`。
 
 ## area
@@ -118,6 +120,7 @@ async def handler(ctx, event):
 | `ctx.reply(...)` | 回复当前消息。频道消息会自动带上 `reference_message_id`。 |
 | `ctx.send(...)`  | 在当前上下文所在频道或私信中发送消息。                      |
 | `ctx.recall()`   | 撤回当前频道消息。                                |
+| `ctx.react(emoji)` | 为当前频道消息或私信添加表情反应，例如 `await ctx.react("👍")`。 |
 | `ctx.bot`        | 访问完整 `OopzBot` 实例。                       |
 
 示例：

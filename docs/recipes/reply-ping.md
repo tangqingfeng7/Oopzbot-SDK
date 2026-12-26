@@ -1,22 +1,14 @@
 # 回复机器人
 
-这个示例会在收到 `ping` 时回复 `pong`。
+设置[登录环境变量](../guide/configuration.md#账号密码登录)后，运行 `python examples/reply_bot.py`。机器人在频道中收到 `ping` 时会引用回复 `pong`。
 
 ```python
 import asyncio
-import os
 
 from oopz_sdk import OopzBot, OopzConfig
 
 
-config = OopzConfig(
-    device_id=os.environ["OOPZ_DEVICE_ID"],
-    person_uid=os.environ["OOPZ_PERSON_UID"],
-    jwt_token=os.environ["OOPZ_JWT_TOKEN"],
-    private_key=os.environ["OOPZ_PRIVATE_KEY"],
-)
-
-bot = OopzBot(config)
+bot = OopzBot(OopzConfig.from_env())
 
 
 @bot.on_message
@@ -25,14 +17,7 @@ async def on_message(message, ctx):
         await ctx.reply("pong")
 
 
-async def main() -> None:
-    try:
-        await bot.run()
-    finally:
-        await bot.stop()
-
-
-asyncio.run(main())
+asyncio.run(bot.run())
 ```
 
 `ctx.reply()` 会自动读取当前事件中的 `area`、`channel` 和 `message_id`。

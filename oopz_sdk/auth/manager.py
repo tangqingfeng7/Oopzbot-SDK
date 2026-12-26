@@ -9,9 +9,14 @@ import logging
 import time
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
+from oopz_sdk.auth.retry import (
+    DEFAULT_LOGIN_BACKOFF_SECONDS,
+    DEFAULT_LOGIN_MAX_ATTEMPTS,
+    retry_transient,
+)
 from oopz_sdk.config.settings import OopzConfig
-from oopz_sdk.exceptions import OopzAuthError, OopzConnectionError
-from oopz_sdk.utils.jwt import decode_jwt_payload
+from oopz_sdk.exceptions import OopzAuthError
+from oopz_sdk.utils.jwt import decode_jwt_payload, jwt_expired
 
 if TYPE_CHECKING:
     from oopz_sdk.auth.password_login import OopzLoginCredentials
@@ -20,10 +25,6 @@ logger = logging.getLogger(__name__)
 
 ReloginCallback = Callable[[], Awaitable["OopzLoginCredentials"]]
 DEFAULT_REFRESH_THRESHOLD_SECONDS = 300.0
-# 重登遇瞬时错误(OopzConnectionError)时的有限次退避重试，避免一次网络抖动/5xx
-# 就被反应式路径误判为不可恢复而停机；耗尽后才返回失败交由调用方决策。
-DEFAULT_RELOGIN_MAX_ATTEMPTS = 3
-DEFAULT_RELOGIN_BACKOFF_SECONDS = 1.0
 
 
 class AuthManager:
@@ -35,8 +36,8 @@ class AuthManager:
         *,
         relogin: Optional[ReloginCallback] = None,
         refresh_threshold_seconds: float = DEFAULT_REFRESH_THRESHOLD_SECONDS,
-        relogin_max_attempts: int = DEFAULT_RELOGIN_MAX_ATTEMPTS,
-        relogin_backoff_seconds: float = DEFAULT_RELOGIN_BACKOFF_SECONDS,
+        relogin_max_attempts: int = DEFAULT_LOGIN_MAX_ATTEMPTS,
+        relogin_backoff_seconds: float = DEFAULT_LOGIN_BACKOFF_SECONDS,
     ) -> None:
         self._config = config
         self._relogin = relogin
@@ -45,6 +46,8 @@ class AuthManager:
         self._relogin_backoff_seconds = max(0.0, float(relogin_backoff_seconds))
         self._lock = asyncio.Lock()
         self._token_version = 0
+        self._last_error: Exception | None = None
+        self._failures = 0
 
     @property
     def config(self) -> OopzConfig:
@@ -59,6 +62,11 @@ class AuthManager:
     def token_version(self) -> int:
         """每次成功续期自增，用于 single-flight 去重与触发副作用。"""
         return self._token_version
+
+    @property
+    def last_error(self) -> Exception | None:
+        """最近一次续期失败的原因，续期成功后清空。"""
+        return self._last_error
 
     @property
     def refresh_threshold_seconds(self) -> float:
@@ -92,6 +100,15 @@ class AuthManager:
             return False
         return await self.refresh()
 
+    async def renew_before_start(self) -> None:
+        """启动前续期。token 已过期又没能续期时抛出 ``OopzAuthError``。"""
+        if await self.ensure_fresh():
+            return
+        if self.can_refresh and jwt_expired(
+            self._config.jwt_token, leeway=self._config.JWT_EXPIRY_LEEWAY_SECONDS
+        ):
+            raise OopzAuthError(f"JWT token 已过期，自动续期失败: {self._last_error}") from self._last_error
+
     async def handle_auth_error(
         self,
         error: OopzAuthError | None = None,
@@ -119,81 +136,67 @@ class AuthManager:
             "AuthManager 处理鉴权失效，尝试强制续期 (status_code=%s)",
             getattr(error, "status_code", None),
         )
-        return await self.refresh(force=True)
+        try:
+            if await self.refresh(force=True):
+                return True
+        except OopzAuthError as exc:
+            self._explain(error, exc)
+            raise
+        self._explain(error, self._last_error)
+        return False
+
+    @staticmethod
+    def _explain(error: OopzAuthError | None, reason: Exception | None) -> None:
+        """把续期失败的原因写进调用方随后抛出的鉴权错误。"""
+        if error is not None and reason is not None:
+            error.args = (f"{error}；自动续期失败: {reason}",)
+            error.__cause__ = reason
 
     async def refresh(self, *, force: bool = False) -> bool:
         """执行一次续期（single-flight）。
 
         - ``force=False``：仅在临期时续期，否则视为已新鲜直接返回 True。
         - ``force=True``：失效场景强制重登。
-        若在等待锁期间已有其他协程完成续期，则直接复用其结果。
+        等待锁期间其他协程已经续期过时，直接复用其结果，失败也一样，避免排队逐个重登。
         """
         if not self.can_refresh:
             return False
 
         version_before = self._token_version
+        failures_before = self._failures
         async with self._lock:
-            # 等待锁期间若已有其他协程续期成功，则无需重复重登。
             if self._token_version != version_before:
                 return True
+            if self._failures != failures_before:
+                return False
             if not force and not self.needs_refresh():
                 return True
 
-            credentials = await self._relogin_with_transient_retry()
-            if credentials is None:
+            assert self._relogin is not None
+            try:
+                credentials = await retry_transient(
+                    self._relogin,
+                    max_attempts=self._relogin_max_attempts,
+                    backoff_seconds=self._relogin_backoff_seconds,
+                )
+            except OopzAuthError as exc:
+                # 账号密码失效等不可恢复的错误，由调用方上报停机。
+                self._last_error = exc
+                self._failures += 1
+                raise
+            except Exception as exc:
+                # 网络、限流等临时错误，调用方可以稍后再试。
+                self._last_error = exc
+                self._failures += 1
+                logger.warning("AuthManager 续期失败: %s", exc)
                 return False
 
             self._apply(credentials)
+            self._last_error = None
             logger.info(
                 "AuthManager 已刷新凭据 (token_version=%d)", self._token_version
             )
             return True
-
-    async def _relogin_with_transient_retry(
-        self,
-    ) -> Optional["OopzLoginCredentials"]:
-        """执行一次重登，并对瞬时错误做有限次退避重试。
-
-        - 凭据被服务端拒绝(``OopzAuthError``)：账号/密码失效等，属不可恢复，直接
-          上抛，由调用方上报停机。
-        - 瞬时连接错误(``OopzConnectionError``，网络/超时/5xx)：退避重试，耗尽后
-          返回 ``None``（可恢复失败，调用方可稍后再试），不升级为永久停机。
-        - 其它异常：记录并返回 ``None``。
-        """
-        assert self._relogin is not None
-        last_error: OopzConnectionError | None = None
-        for attempt in range(1, self._relogin_max_attempts + 1):
-            try:
-                return await self._relogin()
-            except OopzAuthError:
-                raise
-            except OopzConnectionError as exc:
-                last_error = exc
-                if attempt >= self._relogin_max_attempts:
-                    break
-                # 限流响应带 Retry-After 时以服务端给的时长为准，别抢在它前面重试。
-                backoff = max(
-                    self._relogin_backoff_seconds * attempt,
-                    getattr(exc, "retry_after", 0) or 0,
-                )
-                logger.warning(
-                    "AuthManager 重登遇瞬时错误，%.1fs 后第 %d 次重试: %s",
-                    backoff,
-                    attempt + 1,
-                    exc,
-                )
-                if backoff > 0:
-                    await asyncio.sleep(backoff)
-            except Exception as exc:
-                logger.warning("AuthManager 重新登录失败: %s", exc)
-                return None
-
-        logger.warning(
-            "AuthManager 重登瞬时错误重试 %d 次仍失败: %s",
-            self._relogin_max_attempts,
-            last_error,
-        )
-        return None
 
     def _apply(self, credentials: "OopzLoginCredentials") -> None:
         # Signer 在客户端生命周期内固定使用初始化时的私钥。正常续期返回的密钥

@@ -14,6 +14,7 @@ from oopz_sdk.config.constants import (
     EVENT_AUTH_RESULT,
     EVENT_HEARTBEAT,
     EVENT_SUBSCRIBE_AREA_EVENTS,
+    EVENT_SUBSCRIBE_TALK_ROOM_EVENTS,
 )
 from oopz_sdk.exceptions import OopzAuthError
 from oopz_sdk.transport.ws import WebSocketClosedError, WebSocketTransport
@@ -63,7 +64,7 @@ class OopzWSClient:
         on_reconnect: Optional[Callable[[], Awaitable[None]]] = None,
         auth_manager=None,
     ):
-        config.ensure_credentials()
+        config.ensure_credentials(renewable=auth_manager is not None and auth_manager.can_refresh)
         self.config = config
         self.on_message = on_message
         self.on_open = on_open
@@ -73,6 +74,7 @@ class OopzWSClient:
         self._auth_manager = auth_manager
 
         self.transport = WebSocketTransport(config)
+        self._subscribed_areas: set[str] = set()
 
         self._state = _WSState.STOPPED
         self._token_state = _TokenState.CURRENT
@@ -112,6 +114,16 @@ class OopzWSClient:
         if self._auth_manager is not None and self._auth_manager.can_refresh:
             self._refresh_task = asyncio.create_task(self._token_refresh_loop())
 
+        try:
+            await self._run()
+        finally:
+            self._stop_event.set()
+            try:
+                await self._cancel_refresh_task()
+            finally:
+                self._state = _WSState.STOPPED
+
+    async def _run(self) -> None:
         while self._is_running:
             fatal_error: Exception | None = None
             runtime_error: Exception | None = None
@@ -122,22 +134,31 @@ class OopzWSClient:
                 if self._has_connected_once:
                     self._state = _WSState.RECONNECTING
                     await self._run_callback("on_reconnect", self.on_reconnect)
+                    if not self._is_running:
+                        break
 
                 self._state = _WSState.CONNECTING
                 await self.transport.connect()
+                if not self._is_running:
+                    break
                 connected_this_round = True
                 self._connection_generation += 1
                 self._has_connected_once = True
 
                 self._state = _WSState.AUTHENTICATING
                 await self.send_auth()
+                if not self._is_running:
+                    break
 
                 await self._run_callback("on_open", self.on_open)
+                if not self._is_running:
+                    break
 
                 self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
                 await self._receive_loop()
 
             except asyncio.CancelledError:
+                self._state = _WSState.STOPPING
                 raise
             except Exception as exc:
                 runtime_error = (
@@ -165,12 +186,10 @@ class OopzWSClient:
                     fatal_error = runtime_error
 
             finally:
+                self._subscribed_areas.clear()
                 if self._heartbeat_task:
                     self._heartbeat_task.cancel()
-                    try:
-                        await self._heartbeat_task
-                    except asyncio.CancelledError:
-                        pass
+                    await asyncio.gather(self._heartbeat_task, return_exceptions=True)
                     self._heartbeat_task = None
 
                 try:
@@ -193,12 +212,7 @@ class OopzWSClient:
                         if fatal_error is None:
                             fatal_error = callback_exc.original
 
-            if fatal_error is None and self._refresh_fatal_error is not None:
-                fatal_error = self._refresh_fatal_error
-
             if fatal_error is not None:
-                self._state = _WSState.FAILED
-                await self._cancel_refresh_task()
                 raise fatal_error
 
             if not self._is_running:
@@ -215,7 +229,8 @@ class OopzWSClient:
                 heartbeat.reconnect_interval * (2 ** self._consecutive_failures),
                 heartbeat.max_reconnect_interval,
             )
-            self._consecutive_failures += 1
+            if 0 < delay < heartbeat.max_reconnect_interval:
+                self._consecutive_failures += 1
 
             logger.warning("WebSocket 将在 %.2f 秒后尝试重连", delay)
             try:
@@ -223,20 +238,16 @@ class OopzWSClient:
             except asyncio.TimeoutError:
                 pass
 
-        await self._cancel_refresh_task()
-
         # 后台续期遇到不可恢复的鉴权失败时，在此向上抛出以触发全局停机。
         if self._refresh_fatal_error is not None:
-            self._state = _WSState.FAILED
             raise self._refresh_fatal_error
-        self._state = _WSState.STOPPED
 
     async def stop(self) -> None:
+        if not self._is_running:
+            return
         self._state = _WSState.STOPPING
         self._stop_event.set()
-        await self._cancel_refresh_task()
         await self.transport.close()
-        self._state = _WSState.STOPPED
 
     async def _cancel_refresh_task(self) -> None:
         if self._refresh_task is None:
@@ -393,6 +404,8 @@ class OopzWSClient:
     async def _receive_loop(self) -> None:
         while self._is_running:
             raw = await self.transport.recv()
+            if not self._is_running:
+                return
             self._raise_if_auth_rejected(raw)
             # 收到一条非鉴权拒绝的帧 = 当前（可能是续期后的新）token 已生效，
             # 连接完成鉴权并清除「续期待验证」状态，使后续失效仍可正常续期恢复。
@@ -461,7 +474,12 @@ class OopzWSClient:
             heartbeat = getattr(self.config, "heartbeat", HeartbeatConfig())
             await asyncio.sleep(heartbeat.interval)
             if self._is_running and not self.transport.closed:
-                await self.send_heartbeat()
+                try:
+                    await self.send_heartbeat()
+                except Exception as exc:
+                    logger.warning("WebSocket 心跳发送失败，关闭当前连接: %s", exc)
+                    await self.transport.close()
+                    return
 
     @staticmethod
     async def _run_callback(callback_name: str, callback, *args) -> None:
@@ -503,3 +521,22 @@ class OopzWSClient:
                 "event": EVENT_SUBSCRIBE_AREA_EVENTS,
             }
         )
+        self._subscribed_areas.update(clean_areas)
+
+    async def send_subscribe_talk_room_events(
+        self, room_ids: list[str], *, subscribe: bool = True
+    ) -> None:
+        """在当前连接上订阅语音厅事件，传 subscribe=False 取消。"""
+        body = {
+            "roomIds": room_ids,
+            "type": 1 if subscribe else 0,
+            "uid": self.config.person_uid,
+        }
+        packet = {
+            "time": str(int(time.time() * 1000)),
+            "body": json.dumps(body, ensure_ascii=False),
+            "event": EVENT_SUBSCRIBE_TALK_ROOM_EVENTS,
+        }
+        await self.transport.send_json(packet)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("发送语音厅订阅 %s", json.dumps(packet, ensure_ascii=False))

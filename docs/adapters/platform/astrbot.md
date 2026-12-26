@@ -162,7 +162,7 @@ onebot_v11=OneBotV11Config(
     enable_http=True,
     enable_ws=True,
 
-    ws_reverse_urls=[],
+    enable_ws_reverse=False,
 )
 ```
 

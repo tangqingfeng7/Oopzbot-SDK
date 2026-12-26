@@ -4,7 +4,6 @@ import logging
 
 _logger = logging.getLogger(__name__)
 _logger.addHandler(logging.NullHandler())
-_logger.propagate = False
 
 from .logger import setup_logging
 from .auth import (
@@ -13,8 +12,6 @@ from .auth import (
     OopzPasswordLoginError,
     Signer,
     load_credentials_json,
-    login_with_playwright_password,
-    login_with_playwright_password_sync,
     login_with_password,
     login_with_password_sync,
     save_credentials_json,
@@ -55,8 +52,14 @@ from .models import (
     MessageEvent,
     MessageSendResult,
     OperationResult,
+    SubscribedTalkRoom,
+    Subscriptions,
+    TalkRoomMessageEvent,
+    TalkRoomMicEvent,
+    TalkRoomPresenceEvent,
     VoiceChannelMembersResult,
 )
+from .rich_text import RichText
 from .services.area import AreaService
 from .services.article import Article
 from .services.channel import Channel
@@ -64,6 +67,7 @@ from .services.media import Media
 from .services.person import Person
 from .services.message import Message as MessageService
 from .services.moderation import Moderation
+from .services.talk_room import TalkRoom
 from .services.voice import Voice
 
 from .version import __version__
@@ -115,13 +119,18 @@ __all__ = [
     "OopzPasswordLoginError",
     "ProxyConfig",
     "RetryConfig",
+    "RichText",
     "Signer",
+    "SubscribedTalkRoom",
+    "Subscriptions",
+    "TalkRoom",
+    "TalkRoomMessageEvent",
+    "TalkRoomMicEvent",
+    "TalkRoomPresenceEvent",
     "Voice",
     "VoiceChannelMembersResult",
     "__version__",
     "load_credentials_json",
-    "login_with_playwright_password",
-    "login_with_playwright_password_sync",
     "login_with_password",
     "login_with_password_sync",
     "save_credentials_json",

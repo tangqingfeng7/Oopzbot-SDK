@@ -1,117 +1,71 @@
 # Bot 生命周期
 
-`OopzBot` 是推荐的高层入口。它统一管理：
-
-- `OopzRESTClient`
-- `OopzWSClient`
-- 事件注册与分发
-- `EventContext`
-- `Voice` 语音服务
-- 可选 OneBot v12 server / webhook / 反向 WebSocket
-
-## 基础启动方式
+用 `await bot.run()` 启动 Bot。它和 `await bot.start()` 等价。
 
 ```python
 import asyncio
 from oopz_sdk import OopzBot, OopzConfig
 
 async def main() -> None:
-    bot = OopzBot(OopzConfig(...))
+    bot = OopzBot(await OopzConfig.from_env_async())
 
     @bot.on_ready
     async def ready(ctx):
-        print("bot ready")
+        print("Bot 已就绪")
 
-    try:
-        await bot.run()
-    finally:
-        await bot.stop()
+    await bot.run()
 
 asyncio.run(main())
 ```
 
-`bot.run()` 当前等价于 `bot.start()`，会启动 REST、OneBot 适配器和 WebSocket。不要在事件处理函数里重复调用 `asyncio.run()`，所有回调都应该运行在同一个主事件循环中。
-
 ## 生命周期顺序
 
-启动：
+1. Bot 启动 REST 客户端，在控制台打印当前的登录方式，然后启动已启用的 OneBot 服务，再连接网关。
+2. 收到首条可解析的网关事件后，触发 `ready`，`bot.is_ready()` 返回 `True`。
+3. 连接转为离线时触发 `offline`，`bot.is_ready()` 返回 `False`。重连成功后会再次触发 `ready`。
 
-1. `bot.rest.start()`：初始化 HTTP transport。
-2. `_start_onebot_v12_server()`：如果配置启用 OneBot v12，则启动适配器。
-3. `bot.ws.start()`：连接 Oopz WebSocket。
-4. WebSocket 打开后触发 `ready` 事件。
+登录方式显示为“正在使用手机密码登录”或“正在使用凭据登录”。它只在启动时打印一次，输出到标准错误，不需要配置日志。
 
-停止：
+如果只想启动一次后台任务，请在 `ready` 回调外创建它。同一个 Bot 运行期间重复调用 `start()` 或 `run()` 会抛出 `RuntimeError`。
 
-1. 停止 WebSocket。
-2. 关闭语音后端。
-3. 停止 OneBot v12 server。
-4. 关闭 REST transport。
+## 停止和重启
 
-## 事件注册方式
+- **结束程序**时调用 `await bot.stop()`。Bot 停收消息、退出语音频道、关闭适配器和 REST 客户端。即使退房失败，也会完成其余清理，再向调用方报告错误。
+- **处理完已收到的命令再退出**时，先调用 `await bot.ws.stop()`。此时 REST、语音和适配器仍可用。等命令处理完，再调用 `await bot.stop()`。
+- **重启**前等待上一次 `run()` 或 `start()` 任务结束。取消后台启动任务后也要等待它退出。
 
-```python
-@bot.on_message
-async def on_message(message, ctx):
-    ...
-
-@bot.on_private_message
-async def on_private(message, ctx):
-    ...
-
-@bot.on("channel.update")
-async def on_channel_update(ctx, event):
-    ...
-```
-
-> 不同事件的回调签名不同，详见 [事件系统](events.md#事件回调函数)。
-
-也可以在构造时传入函数：
-
-```python
-bot = OopzBot(config, on_message=handle_message, on_error=handle_error)
-```
-
-## 便捷方法
-
-| 方法 | 说明 |
-| --- | --- |
-| `await bot.send(text, area, channel, **kwargs)` | 发送频道消息，内部调用 `bot.messages.send_message()`。 |
-| `await bot.reply(text, area, channel, reference_message_id, **kwargs)` | 回复指定消息。 |
-| `await bot.recall(message_id, area, channel, **kwargs)` | 撤回频道消息。 |
-
-## EventContext
-
-消息事件的回调签名是 `(message, ctx)`：
-
-```python
-@bot.on_message
-async def on_message(message, ctx):
-    await ctx.reply("回复当前消息")
-    await ctx.send("发送到当前频道")
-    await ctx.recall()
-```
-
-| 方法 | 说明 |
-| --- | --- |
-| `ctx.reply(*text, **kwargs)` | 回复当前消息；频道消息会自动带 `reference_message_id`，私信会发送到当前私信会话。 |
-| `ctx.send(*texts, **kwargs)` | 向当前上下文所在频道或私信发送消息。 |
-| `ctx.recall(**kwargs)` | 撤回当前频道消息；私信暂不支持。 |
+可以在消息回调中直接调用 `await bot.stop()`。停机后会跳过当前事件剩余的业务回调。`bot.is_stopping()` 在清理期间返回 `True`。
 
 ## 错误处理
 
 ```python
 @bot.on_error
 async def on_error(ctx, error):
-    print("handler error:", error)
+    print(error)
 
 @bot.on_close
 async def on_close(ctx, close_info):
-    print(close_info["code"], close_info["reason"])
-
-@bot.on_reconnect
-async def on_reconnect(ctx):
-    print("reconnecting")
+    print(close_info["reason"], close_info["reconnecting"])
 ```
 
-建议所有 handler 内部只抛出真正需要中断的异常；普通业务错误可以自行捕获并记录日志。
+单条事件解析失败、适配器或回调抛出普通异常时，Bot 记录日志并通知 `on_error`，然后继续接收后续事件。
+
+SDK 日志使用标准 `logging`，logger 名为 `oopz_sdk`。可以用 `logging.basicConfig(level=logging.INFO)` 统一配置，也可以调用 `oopz_sdk.setup_logging("INFO")` 单独输出 SDK 日志。
+
+消息或语音回调抛出 `OopzAuthError` 时，Bot 通知 `on_error`，清理资源后由 `run()` 或 `start()` 抛出异常。恢复凭据后可以重新启动。
+
+## 事件注册方式
+
+用 `@bot.on_message`、`@bot.on_ready` 等装饰器注册回调，也可以在构造时传入 `OopzBot(config, on_message=handle_message, on_error=handle_error)`。各类回调的参数顺序见[事件系统](events.md#事件回调函数)。
+
+## 便捷方法
+
+| 频道操作 | 调用方式 |
+| --- | --- |
+| 发送 | `await bot.send(text, area, channel, **kwargs)` |
+| 引用回复 | `await bot.reply(text, area, channel, reference_message_id, **kwargs)` |
+| 撤回 | `await bot.recall(message_id, area, channel, **kwargs)` |
+
+## EventContext
+
+在消息回调中，`ctx` 已带有当前会话信息。用 `await ctx.send("你好")` 发送消息，`await ctx.reply("收到")` 引用回复，`await ctx.react("👍")` 添加表情反应。`await ctx.recall()` 只支持频道消息。详见[消息发送](messaging.md#在事件中进行快捷动作)。

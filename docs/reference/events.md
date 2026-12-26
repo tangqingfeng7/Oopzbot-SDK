@@ -1,10 +1,20 @@
 # Event 类型
 
-所有事件都继承自 `Event`。本页只列结构化事件模型；要看 Oopz 原始 event code → SDK event name 的映射，参考 [事件系统](../guide/events.md#oopz-原生-event-code-到-sdk-event-name-映射)。
+网关事件继承自 `Event`。Oopz 原始编号与 SDK 事件名的对应关系见[事件系统](../guide/events.md#oopz-原生-event-code-到-sdk-event-name-映射)。
+
+## `VoicePlayEndEvent`
+
+原生语音自然播完时触发 `voice.play_end`。回调 `handler(ctx, event)` 中，`event.area` 和 `event.channel` 是域和语音频道 ID，`event.duration` 是音频时长（秒，`float`）。
+
+## `VoiceDisconnectedEvent`
+
+[订阅域事件](../guide/configuration.md#接受来自域的事件推送)后，本账号被移出或移到其他频道时会触发 `voice.disconnected`。原生后端还会报告连接终止和重连失败。主动退房或短暂重连不会触发。`area` 和 `channel` 是断开前的域和语音频道 ID。
+
+两个事件的回调示例见[播放结束事件](voice-service.md#播放结束事件)。
 
 ## 公共字段
 
-所有事件都包含以下基础字段：
+网关事件包含这些基础字段。
 
 | 字段           | 类型               | 说明                            |
 |--------------|------------------|-------------------------------|
@@ -20,7 +30,7 @@
 
 | 字段           | 类型                | 说明                          |
 |--------------|-------------------|-----------------------------|
-| `message`    | `Message \| None` | 解析后的消息模型。详见 [数据模型 - Message](models.md)。 |
+| `message`    | `Message`         | 解析后的消息模型。详见 [数据模型 - Message](models.md)。 |
 | `is_private` | `bool`            | 是否私信事件（即 `event_type` 为 7 或 56）。 |
 
 消息事件的 handler 拿到的第一个参数就是 `Message`，不是 `MessageEvent`。如果需要 `is_private` 可以从 `ctx.event` 拿。
@@ -34,6 +44,24 @@
       "body": "{\"type\":\"TEXT\",\"data\":\"{\\\"target\\\":\\\"6ad...\\\",\\\"area\\\":\\\"\\\",\\\"channel\\\":\\\"01KP...\\\",\\\"type\\\":\\\"TEXT\\\",\\\"messageId\\\":\\\"142832326542360675\\\",\\\"timestamp\\\":\\\"1776587501099998\\\",\\\"person\\\":\\\"2ce1...\\\",\\\"content\\\":\\\"hi\\\",\\\"text\\\":\\\"hi\\\",\\\"mentionList\\\":[],\\\"isMentionAll\\\":false,\\\"styleTags\\\":[],\\\"referenceMessageId\\\":null,\\\"referenceMessage\\\":null}\"}"
     }
     ```
+
+## `FriendRequestEvent`
+
+收到 `friend.request` 时，将申请人 UID `person` 和申请编号 `friend_request_id` 传给 `bot.person.post_friendship_response()`。事件还包含 `name`、`avatar`、`type` 和 `create_time`。
+
+## `FriendDeleteEvent`
+
+好友删除当前账号时触发 `friend.delete`，`person` 为对方 UID。
+
+## `MessageReactionEvent`
+
+添加或撤回表情时触发 `message.reaction`。`area`、`channel` 和 `message_id` 定位消息，`person` 是操作人 UID，`emoji` 和 `type` 分别表示表情和操作类型。
+
+```python
+@bot.on("message.reaction")
+async def on_reaction(ctx, event):
+    print(event.message_id, event.person, event.emoji, event.type)
+```
 
 ## `MessageDeleteEvent`
 
@@ -133,13 +161,12 @@
 
 ## `ChannelDeleteEvent`
 
-用于：`channel.delete`（15；旧版事件为 13）。
+用于：`channel.delete`（15）。
 
 | 字段        | 类型    | 说明           |
 |-----------|-------|--------------|
 | `area`    | `str` | 域 ID。        |
 | `channel` | `str` | 被删除频道 ID。    |
-| `ack_id`  | `str` | ACK ID，仅旧版事件 13 下发。 |
 | `type`    | `str` | 服务端下发的类型，目前观察到的是空字符串。 |
 | `is_no_people` | `bool` | 对应 `isNoPeople`，含义尚未确认。 |
 
@@ -202,6 +229,32 @@ async def on_interaction(ctx, event):
         print(event.actor_uid, event.comment_content)
 ```
 
+## `TalkRoomPresenceEvent`
+
+`talk_room.enter`（83）和 `talk_room.leave`（84）使用 `handler(ctx, event)` 回调。示例见[监听语音厅进退事件](../recipes/talk-room.md)。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `room_id` / `uid` | `str` | 语音厅 ID 和进退厅用户 ID。 |
+| `method` | `str` | 进厅时 `NORMAL` 表示正常进入，`RECONNECT` 表示重连。退厅时通常为空。 |
+| `timestamp` | `int` | 网关原始时间戳，退厅时可能为 `0`。 |
+| `role_id` / `wealth_level` | `int` | 厅内角色 ID 和财富等级。 |
+| `followee` / `follow_type` | `str` | 跟随对象和跟随类型。 |
+
+## `TalkRoomMessageEvent`
+
+`talk_room.message`（86）的回调签名是 `handler(ctx, event)`。用 `event.room_id` 和 `event.sender` 读取语音厅和发送人 ID。`event.msg_type` 为 `CHAT` 时，`event.content` 是公屏文字。其余字段有 `timestamp`、`role_id`、`wealth_level`。默认忽略本人发送的公屏消息，可用 `config.ignore_self_messages` 调整。
+
+## `TalkRoomMicEvent`
+
+Bot 被邀请上麦或被抱下麦时触发 `talk_room.mic_operate`（67），排麦获得同意时触发 `talk_room.mic_approve`（70），使用 `handler(ctx, event)` 回调。示例见[让 Bot 上麦](talk-room-service.md#让-bot-上麦)。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `room_id` / `seat_no` | `str` / `int` | 语音厅 ID 和麦位号。 |
+| `token` | `str` | 上麦凭证，传给 `apply_mic()`。 |
+| `operate_type` / `operate_uid` | `str` | 操作类型和操作人 ID，仅 `talk_room.mic_operate` 有值。`UP` 为邀请上麦，`DOWN` 为抱下麦。 |
+
 ## `VoiceChannelPresenceEvent`
 
 用于：`voice.enter`（20，进入语音频道）、`voice.leave`（19，离开语音频道）。
@@ -226,6 +279,16 @@ async def on_interaction(ctx, event):
       "body": "{\"area\":\"01KP...\",\"channel\":\"01KP...\",\"persons\":[\"2ce1...\"],\"sound\":\"\",\"fromChannel\":\"\",\"fromArea\":\"\",\"activeNum\":1,\"sort\":99999}"
     }
     ```
+
+## `VoiceChannelMoveEvent`
+
+本账号被移到同一个域的其他语音频道时触发 `voice.move`（13）。SDK 不会自动进入新频道，需要跟过去时调用 `await bot.voice.join(area=event.area, channel=event.to_channel)`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `area` | `str` | 域 ID。 |
+| `from_channel` / `to_channel` | `str` | 原频道和目标频道 ID。 |
+| `type` | `str` | `MOVE_USER` 为只移动本账号，`MOVE_ALL_USERS` 为移动频道内的所有人。 |
 
 ## `ScreenShareEvent`
 
@@ -323,7 +386,7 @@ async def on_screen_share(ctx, event):
 
 ## `UnknownEvent`
 
-用于尚未建模的事件，事件名形如 `event_{code}`（如 `event_15`）。
+用于尚未建模的事件，事件名形如 `event_{code}`。
 
 | 字段        | 类型               | 说明              |
 |-----------|------------------|-----------------|
@@ -332,10 +395,10 @@ async def on_screen_share(ctx, event):
 建议在 `on_raw_event` 中记录未知事件，后续再补充 `EventSpec` 和模型：
 
 ```python
+from oopz_sdk.models.event import UnknownEvent
+
 @bot.on_raw_event
 async def raw(ctx, event):
-    if event.event_name.startswith("event_"):
-        # event 是 UnknownEvent 实例时，通过 payload 拿到原始 body
-        body = getattr(event, "payload", {})
-        print(event.event_type, body)
+    if isinstance(event, UnknownEvent):
+        print(event.event_type, event.payload)
 ```

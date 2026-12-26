@@ -4,7 +4,7 @@ import logging
 from functools import cached_property
 from typing import Any, Mapping
 from enum import Enum
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from .attachment import Attachment
 from .base import BaseModel
@@ -29,6 +29,8 @@ class VoiceInteractionSticker(str, Enum):
     QUESTION = "6b55399hgtdc11ed8758525423465911" # 发问号
 
 class MediaInfo(BaseModel):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     file_key: str = Field(default="", alias="fileKey")
     file_size: int = Field(default=0, alias="fileSize")
     hash: str = ""
@@ -44,11 +46,9 @@ class MediaInfo(BaseModel):
 
         normalized = dict(data)
 
-        normalized["fileKey"] = str(normalized.get("fileKey") or "")
-        normalized["hash"] = str(normalized.get("hash") or "")
-        normalized["url"] = str(normalized.get("url") or "")
-
         for key in ("fileSize", "width", "height"):
+            if key not in normalized:
+                continue
             try:
                 normalized[key] = int(normalized.get(key) or 0)
             except (TypeError, ValueError):
@@ -96,6 +96,8 @@ def _lift_sticker_attachment(message: dict[str, Any]) -> None:
 
 
 class Message(BaseModel):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     target: str = ""
 
     area: str = ""
@@ -154,41 +156,17 @@ class Message(BaseModel):
         normalized = dict(data)
         _lift_sticker_attachment(normalized)
 
-        # 基础字符串字段
-        for key in (
-                "target",
-                "area",
-                "areaPage",
-                "channel",
-                "type",
-                "clientMessageId",
-                "messageId",
-                "timestamp",
-                "person",
-                "content",
-                "text",
-                "topTime",
-                "displayName",
-                "referenceMessageId",
-                "senderBotType",
-                "platform",
-                "id",
-                "fileKey",
-                "url",
-        ):
-            normalized[key] = str(normalized.get(key) or "")
-
-        # 基础整数
         for key in ("editTime", "areaCount", "duration", "versionLimit"):
+            if key not in normalized:
+                continue
             try:
                 normalized[key] = int(normalized.get(key) or 0)
             except (TypeError, ValueError):
                 normalized[key] = 0
 
-        normalized["isMentionAll"] = coerce_bool(normalized.get("isMentionAll"), default=False)
-        normalized["senderIsBot"] = coerce_bool(normalized.get("senderIsBot"), default=False)
-        normalized["animated"] = coerce_bool(normalized.get("animated"), default=False)
-        normalized["fraudWarning"] = coerce_bool(normalized.get("fraudWarning"), default=False)
+        for key in ("isMentionAll", "senderIsBot", "animated", "fraudWarning"):
+            if key in normalized:
+                normalized[key] = coerce_bool(normalized[key])
 
         # attachments
         attachments_raw = normalized.get("attachments", [])
@@ -197,6 +175,9 @@ class Message(BaseModel):
         else:
             parsed_attachments: list[Attachment] = []
             for item in attachments_raw:
+                if isinstance(item, Attachment):
+                    parsed_attachments.append(item)
+                    continue
                 if not isinstance(item, Mapping):
                     continue
                 try:
@@ -211,7 +192,7 @@ class Message(BaseModel):
             normalized["attachments"] = parsed_attachments
 
         # mentionList
-        mention_list = normalized.get("mentionList", [])
+        mention_list = normalized.get("mentionList", normalized.get("mention_list", []))
         if not isinstance(mention_list, list):
             normalized["mentionList"] = []
         else:
@@ -227,11 +208,11 @@ class Message(BaseModel):
 
         # video fields
         preview_image = normalized.get("previewImage")
-        if preview_image is not None and not isinstance(preview_image, Mapping):
+        if preview_image is not None and not isinstance(preview_image, (Mapping, MediaInfo)):
             normalized["previewImage"] = None
 
         raw_video = normalized.get("rawVideo")
-        if raw_video is not None and not isinstance(raw_video, Mapping):
+        if raw_video is not None and not isinstance(raw_video, (Mapping, MediaInfo)):
             normalized["rawVideo"] = None
 
         return normalized
@@ -273,8 +254,10 @@ class MentionInfo(BaseModel):
         normalized = dict(data)
 
         normalized["person"] = str(normalized.get("person") or "")
-        normalized["isBot"] = coerce_bool(normalized.get("isBot"), default=False)
-        normalized["botType"] = str(normalized.get("botType") or "")
+        if "isBot" in normalized:
+            normalized["isBot"] = coerce_bool(normalized["isBot"])
+        if "botType" in normalized:
+            normalized["botType"] = str(normalized["botType"] or "")
 
         try:
             normalized["offset"] = int(normalized.get("offset", -1))
@@ -292,21 +275,10 @@ class MentionInfo(BaseModel):
 
 
 class MessageSendResult(BaseModel):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     message_id: str = Field(alias="messageId")
     timestamp: str = ""
-
-    @model_validator(mode="before")
-    @classmethod
-    def validate_and_normalize(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping):
-            raise OopzApiError("invalid message send result payload: expected dict", payload=data)
-
-        normalized = dict(data)
-        if "messageId" in normalized:
-            normalized["messageId"] = str(normalized["messageId"])
-        if "timestamp" in normalized:
-            normalized["timestamp"] = str(normalized["timestamp"])
-        return normalized
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> "MessageSendResult":
@@ -315,7 +287,22 @@ class MessageSendResult(BaseModel):
         return cls.model_validate(data)
 
 
+class ChannelUnread(BaseModel):
+    """一个频道的未读数。普通未读附带消息 ID，提醒未读附带上次阅读时间。"""
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    channel: str
+    count: int
+    message_id: str = Field(default="", alias="messageId")
+    has_read_time: str = Field(default="", alias="hasReadTime")
+
+
 class PrivateSession(BaseModel):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    unread_count: int = Field(default=0, alias="unReadCount")
+    message: Message | None = None
     last_time: str = Field(default="", alias="lastTime")
     mute: bool = False
     session_id: str = Field(default="", alias="sessionId")
@@ -327,29 +314,10 @@ class PrivateSession(BaseModel):
         if not isinstance(data, Mapping):
             raise OopzApiError("invalid private session payload: expected dict", payload=data)
 
-        normalized = dict(data)
-
-        # sessionId / lastTime / uid 在协议里偶尔会以整数下发（例如 uid 为数值，
-        # sessionId 为时间戳数字），不归一化会导致 Pydantic 的 str 字段直接 ValidationError。
-        for key in ("sessionId", "lastTime", "uid"):
-            value = normalized.get(key)
-            if value is None:
-                normalized[key] = ""
-            elif isinstance(value, bool):
-                # bool 也是 int 的子类，避免 True/False 被写成 "True"
-                normalized[key] = "true" if value else "false"
-            elif isinstance(value, float):
-                normalized[key] = str(int(value)) if value.is_integer() else str(value)
-            else:
-                normalized[key] = str(value)
-
-        normalized["mute"] = coerce_bool(normalized.get("mute"), default=False)
-        return normalized
+        return {**data, "mute": coerce_bool(data.get("mute"))}
 
     @classmethod
     def from_api(cls, data: Mapping[str, Any]) -> "PrivateSession":
-        if not isinstance(data, Mapping):
-            raise OopzApiError("invalid private session payload: expected dict", payload=data)
         return cls.model_validate(data)
 
 class MessageEmoji(BaseModel):

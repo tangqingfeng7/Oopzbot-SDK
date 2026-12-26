@@ -15,6 +15,14 @@ from oopz_sdk.exceptions.auth import OopzAuthError
 from .ids import ClientMessageIdGenerator, request_id, timestamp_ms, timestamp_us
 
 
+def normalize_private_key(pem: str) -> str:
+    """还原环境变量和 .env 文件里常见的写法：两侧带引号、换行写成 ``\\n``。"""
+    pem = pem.strip()
+    if len(pem) >= 2 and pem[0] == pem[-1] and pem[0] in {"'", '"'}:
+        pem = pem[1:-1]
+    return pem.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n").strip()
+
+
 class Signer:
     def __init__(self, config: OopzConfig):
         self._config = config
@@ -35,7 +43,7 @@ class Signer:
             # OopzConfig 会提前拦住这个情况；这里兜底防止被绕开导致拿到一把服务端根本不认的随机密钥。
             raise OopzAuthError("private_key is required")
         if isinstance(key_input, (str, bytes)):
-            raw = key_input.encode("utf-8") if isinstance(key_input, str) else key_input
+            raw = normalize_private_key(key_input).encode("utf-8") if isinstance(key_input, str) else key_input
             try:
                 return serialization.load_pem_private_key(raw, password=None, backend=default_backend())
             except Exception as exc:

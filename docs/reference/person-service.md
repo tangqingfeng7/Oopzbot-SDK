@@ -1,11 +1,11 @@
 # Person Service
 
-`Person` 提供用户资料、当前动态、等级和好友关系接口。
+`Person` 提供用户资料、账号订阅、当前动态、等级和好友关系接口。
 
 
 ---
 
-## `get_person_info(uid=None, force=False)`
+## `get_person_info(uid=None, *, force=False)`
 
 获取指定用户的基本信息。
 
@@ -30,8 +30,8 @@ print(user.uid, user.name)
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | --- | --- | --- | --- | --- |
-    | `uid` | `str | None` | 否 | `None` | 用户 UID。不传时使用当前配置中的 `person_uid`。 |
-    | `force` | `bool` | 否 | 是否强制重新获取并更新缓存 |    
+    | `uid` | `str \| None` | 否 | `None` | 用户 UID。不传时使用当前配置中的 `person_uid`。 |
+    | `force` | `bool` | 否 | `False` | 是否跳过缓存读取并更新缓存。 |
 
 === "返回值"
 
@@ -68,13 +68,13 @@ print(user.uid, user.name)
 
     | 配置 | 默认值 | 说明 |
     | --- | --- | --- |
-    | `config.userinfo_cache_ttl` | `1800.0` | 域成员缓存有效期，单位为秒。 |
+    | `config.userinfo_cache_ttl` | `1800.0` | 用户基本信息缓存有效期，单位为秒。 |
     | `config.userinfo_cache_max_entries` | `5000` | 最大缓存条目数；小于等于 `0` 表示关闭缓存。 |
 
 
 ---
 
-## `get_person_infos_batch(uids)`
+## `get_person_infos_batch(uids, *, force=False)`
 
 批量获取用户基本信息。
 
@@ -96,6 +96,7 @@ for user in users:
     | 参数 | 类型 | 必填 | 说明 |
     | --- | --- | --- | --- |
     | `uids` | `list[str]` | 是 | 用户 UID 列表。如果传入空列表，直接返回 `[]`。 |
+    | `force` | `bool` | 否 | 默认为 `False`。设为 `True` 时重新查询并更新缓存。 |
 
 === "返回值"
 
@@ -108,7 +109,7 @@ for user in users:
 ---
 
 
-## `get_person_detail_full(uid, force=False)`
+## `get_person_detail_full(uid, *, force=False)`
 
 获取指定用户的完整资料, 会使用缓存。
 
@@ -210,13 +211,13 @@ print(profile.ip_address)
 
     | 配置 | 默认值 | 说明 |
     | --- | --- | --- |
-    | `config.person_profile_cache_ttl` | `1800.0` | 域成员缓存有效期，单位为秒。 |
+    | `config.person_profile_cache_ttl` | `1800.0` | 用户详细资料缓存有效期，单位为秒。 |
     | `config.person_profiles_cache_max_entries` | `3000` | 最大缓存条目数；小于等于 `0` 表示关闭缓存。 |
 
 
 ---
 
-## `get_self_detail()`
+## `get_self_detail(*, force=False)`
 
 获取当前登录用户的完整资料, 默认从缓存中获取
 
@@ -293,7 +294,7 @@ await bot.person.update_self_introduction("新的个人介绍")
 
     | 参数 | 类型 | 必填 | 说明 |
     | --- | --- | --- | --- |
-    | `introduction` | `str` | 否 | 修改的个人介绍, 为空为清除个人介绍 |
+    | `introduction` | `str` | 是 | 新的个人介绍，传空字符串可清空介绍。 |
 
 === "返回值"
 
@@ -342,6 +343,39 @@ print(level.next_level_distance)
     | `next_level_distance` | `int` | `0` | 距离下一等级还需要的积分 |
     | `pay_points` | `int` | `0` | 付费积分 |
     | `sign_in_points` | `int` | `0` | 签到积分 |
+
+---
+
+## `get_subscriptions()`
+
+获取当前账号订阅的域和语音厅，只请求一次接口。
+
+```python
+subs = await bot.person.get_subscriptions()
+
+for area in subs.areas:
+    print(area.area_id, area.name)
+
+for room in subs.talk_rooms:
+    print(room.room_id, room.name)
+```
+
+=== "参数"
+
+    无参数。
+
+=== "返回值"
+
+    返回：`Subscriptions`。
+
+    对应模型：`oopz_sdk.models.Subscriptions`
+
+    | 字段 | 类型 | 说明 |
+    | --- | --- | --- |
+    | `areas` | `list[JoinedAreaInfo]` | 已加入的域，与 [`get_joined_areas()`](area-service.md#get_joined_areas) 返回的内容相同。 |
+    | `talk_rooms` | `list[SubscribedTalkRoom]` | 订阅的语音厅，字段为 `room_id`、`name`、短号 `code`、头像 `avatar` 和厅主 `owner`。 |
+
+语音厅在列表里不代表 Bot 在厅里，也不代表能收到事件，进厅方法见 [TalkRoom Service](talk-room-service.md)。
 
 ---
 
@@ -453,12 +487,12 @@ for req in requests:
 
 ## `get_person_remark_name(uid)`
 
-获取bot自己给别人的备注名。
+查询当前账号设置的好友备注。
 
 ```python
 
-response = await bot.person.get_person_remark_name(uid)
-for user_remark_name in response:
+response = await bot.person.get_person_remark_name(bot.config.person_uid)
+for user_remark_name in response.user_remark_names:
     print(user_remark_name.uid, user_remark_name.remark_name)
 
 ```
@@ -477,7 +511,7 @@ for user_remark_name in response:
 
     | 字段 | 类型 | 默认值 | 说明 |
     | --- | --- | --- | --- |
-    | `user_remark_names` | `list[UserRemarkName] ` | 用户设置的备注名列表 |
+    | `user_remark_names` | `list[UserRemarkName]` | `[]` | 用户设置的备注名列表 |
     
     `UserRemarkName` 字段：
     
@@ -490,7 +524,7 @@ for user_remark_name in response:
 
 ## `set_user_remark_name(uid, remark_name="")`
 
-获取bot自己给别人的备注名。
+设置指定用户的备注名。传空字符串可清除备注。
 
 ```python
 

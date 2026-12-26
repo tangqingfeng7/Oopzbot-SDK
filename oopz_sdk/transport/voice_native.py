@@ -46,6 +46,7 @@ class NativeVoiceTransport:
         self._player: AudioPlayer | None = None
         self._finish_task: asyncio.Task | None = None
         self._play_generation = 0
+        self.last_finished: tuple[int, float] | None = None
 
         self._oopz_uid: str | None = None
         self._mic_muted = False
@@ -180,6 +181,7 @@ class NativeVoiceTransport:
             await asyncio.gather(watch, return_exceptions=True)
         self._play_generation += 1
         await self._drop_player()
+        self.last_finished = None
         session, self._session = self._session, None
         self._connected.clear()
         self._join_args = None
@@ -286,8 +288,9 @@ class NativeVoiceTransport:
                 await self._drop_player()
                 await self._session.publish(player)
                 current, self._player, player = player, player, None
+                self.last_finished = None
                 self._finish_task = asyncio.create_task(
-                    self._watch_finish(current), name="oopz_voice_finish"
+                    self._watch_finish(current, generation), name="oopz_voice_finish"
                 )
                 uid = self._session.uid
         except (AgoraError, AudioDecodeError, RuntimeError) as exc:
@@ -297,12 +300,16 @@ class NativeVoiceTransport:
                 await player.close()
         # 与网页端一致，发布音频后再广播一次身份和麦克风状态。
         await self._broadcast_state()
+        if self._player is not current and not current.finished.is_set():
+            return {"ok": False, "error": "superseded"}
         return {"ok": True, "duration": current.duration, "agoraUid": uid}
 
-    async def _watch_finish(self, player: AudioPlayer) -> None:
+    async def _watch_finish(self, player: AudioPlayer, generation: int) -> None:
         await player.finished.wait()
         async with self._lock:
             if self._player is player:
+                # 短音轨可能在状态广播返回前就已播完。只保留播放序号和时长。
+                self.last_finished = (generation, player.duration)
                 self._finish_task = None
                 await self._drop_player()
 
@@ -314,9 +321,11 @@ class NativeVoiceTransport:
         player, self._player = self._player, None
         if player is None:
             return
-        if self._session is not None:
-            await self._session.unpublish()
-        await player.close()
+        try:
+            if self._session is not None:
+                await self._session.unpublish()
+        finally:
+            await player.close()
 
     async def stop_audio(self) -> None:
         if self._loop is not None:
@@ -326,6 +335,7 @@ class NativeVoiceTransport:
         self._play_generation += 1
         async with self._lock:
             await self._drop_player()
+            self.last_finished = None
 
     async def pause(self) -> bool:
         return await self._control(self._do_pause(True))
